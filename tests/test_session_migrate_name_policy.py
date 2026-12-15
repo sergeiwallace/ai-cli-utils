@@ -29,8 +29,8 @@ def name_registry(monkeypatch):
     cached = replace(current, tip="cached", rows={}, fetched=False)
     registry = Mock(spec=reg.Registry)
     registry.snapshot.side_effect = lambda *, fetch=True: current if fetch else cached
-    monkeypatch.setattr("ai_cli.main._names_registry_or_exit", lambda **kwargs: registry)
-    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo: "myrepo-box")
+    monkeypatch.setattr("ai_cli.session_migrate_cli._names_registry_or_exit", lambda **kwargs: registry)
+    monkeypatch.setattr("ai_cli.session_migrate_cli._migration_stem", lambda repo: "myrepo-box")
     monkeypatch.setattr("ai_cli.session_naming.host_id", lambda: "test-host")
     monkeypatch.setattr(reg, "common_words", lambda policy: frozenset())
     return registry, current, cached

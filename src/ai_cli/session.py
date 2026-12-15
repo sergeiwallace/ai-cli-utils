@@ -22,6 +22,10 @@ from . import launch_reporter, tmux_binary
 from .config import (
     WORKTREE_DIR,
     _get_projects_dir,
+    _linked_worktree_owner,
+    _project_root,
+    _read_local_project_metadata,
+    _xdg_registry_prefix,
     get_current_project_name,
     get_worktree_upstream_branches,
     get_worktree_venv_mode,
@@ -78,7 +82,13 @@ def is_current_project_resolved() -> bool:
     if any(p.get("name") == name for p in load_project_registry()):
         return True
     try:
-        return Path.cwd().resolve().is_relative_to(_get_projects_dir().resolve())
+        cwd = Path.cwd()
+        root = _project_root(cwd)
+        if (root / ".git").is_file():
+            root = _linked_worktree_owner(root) or root
+        if _xdg_registry_prefix(root) or _read_local_project_metadata(root):
+            return True
+        return cwd.resolve().is_relative_to(_get_projects_dir().resolve())
     except Exception:
         return False
 
@@ -95,13 +105,23 @@ class SessionSlotAmbiguityError(RuntimeError):
 
 
 def _tmux_session_names() -> list[str]:
-    """Return the live tmux session names, or no names when tmux is unavailable."""
-    res = subprocess.run(
-        tmux_binary.argv("list-sessions", "-F", "#{session_name}"), capture_output=True, text=True, check=False
-    )
-    if res.returncode != 0:
-        return []
-    return [name for name in (res.stdout or "").splitlines() if name]
+    """Return the live tmux session names across discovered sockets, or no names when tmux is unavailable."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for sock in tmux_binary.discover_sockets():
+        res = subprocess.run(
+            tmux_binary.argv_for_socket(sock, "list-sessions", "-F", "#{session_name}"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            continue
+        for name in (res.stdout or "").splitlines():
+            if name and name not in seen:
+                seen.add(name)
+                names.append(name)
+    return names
 
 
 def _matching_tmux_sessions(engine_short: str, project_prefix: str, slot: str | int) -> list[str]:
@@ -239,22 +259,23 @@ def _worktree_has_live_session(worktree_dir: Path) -> bool:
 
 
 def find_recent_session(prefix: str) -> str:
-    res = subprocess.run(
-        tmux_binary.argv("list-sessions", "-F", "#{session_name} #{session_activity}"),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        return ""
     sessions = []
-    for line in res.stdout.strip().split("\n"):
-        if not line:
+    for sock in tmux_binary.discover_sockets():
+        res = subprocess.run(
+            tmux_binary.argv_for_socket(sock, "list-sessions", "-F", "#{session_name} #{session_activity}"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
             continue
-        parts = line.split()
-        if len(parts) >= 2 and parts[0].casefold().startswith(prefix.casefold()):
-            with contextlib.suppress(ValueError):
-                sessions.append((parts[0], int(parts[1])))
+        for line in res.stdout.strip().split("\n"):
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].casefold().startswith(prefix.casefold()):
+                with contextlib.suppress(ValueError):
+                    sessions.append((parts[0], int(parts[1])))
     if not sessions:
         return ""
     sessions.sort(key=lambda x: x[1], reverse=True)
@@ -352,21 +373,14 @@ def _sweep_stale_iterm2_profiles() -> None:
     (e.g. SIGKILL, mosh disconnect). Called at every session launch so stale
     profiles don't pollute iTerm2's profile list.
     """
-    try:
+    with contextlib.suppress(Exception):  # non-fatal
         from .icon_generator import _DYNAMIC_PROFILE_PREFIX, _dynamic_profile_dir
 
         profile_dir = _dynamic_profile_dir()
         if not profile_dir.exists():
             return
 
-        # Get current tmux sessions
-        res = subprocess.run(
-            tmux_binary.argv("list-sessions", "-F", "#{session_name}"),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        active_sessions = set(res.stdout.strip().splitlines()) if res.returncode == 0 else set()
+        active_sessions = set(_tmux_session_names())
 
         for profile_file in profile_dir.glob(f"{_DYNAMIC_PROFILE_PREFIX}*.json"):
             session_name = profile_file.stem[len(_DYNAMIC_PROFILE_PREFIX) :]
@@ -378,8 +392,6 @@ def _sweep_stale_iterm2_profiles() -> None:
             }
             if not possible_sessions & active_sessions:
                 profile_file.unlink(missing_ok=True)
-    except Exception:
-        pass  # non-fatal
 
 
 def session_name_for(prefix: str, name: str) -> str:
@@ -430,25 +442,31 @@ def resolve_session(prefix: str, name: str) -> str:
         return name if name in _tmux_session_names() else ""
     # Exact `=NAME`: a bare name is a unique-PREFIX match in tmux, so slot 1 would
     # answer for a live slot 10 and -r would attach there.
-    res = subprocess.run(tmux_binary.argv("has-session", "-t", f"={target}"), capture_output=True, check=False)
-    if res.returncode == 0:
-        return target
+    for sock in tmux_binary.discover_sockets():
+        res = subprocess.run(
+            tmux_binary.argv_for_socket(sock, "has-session", "-t", f"={target}"), capture_output=True, check=False
+        )
+        if res.returncode == 0:
+            return target
     match = re.fullmatch(_ENGINE_SEGMENT + r"(?:-r)?-(.+)-", prefix)
     # An index or a human name: either one names exactly one session in local or remote form.
-    if match and (name.isdigit() or name.rsplit("-", 1)[-1].isalpha()):
+    if match and (_is_explicit_slot(name) or name.rsplit("-", 1)[-1].isalpha()):
         engine_short, project_prefix = match.groups()
         expected_prefix = prefix.casefold()
+        all_candidates = _matching_tmux_sessions(engine_short, project_prefix, name)
         candidates = [
-            session_name
-            for session_name in _matching_tmux_sessions(engine_short, project_prefix, name)
-            if session_name.casefold().startswith(expected_prefix)
-        ]
+            session_name for session_name in all_candidates if session_name.casefold().startswith(expected_prefix)
+        ] or all_candidates
         if len(candidates) == 1:
             return candidates[0]
-        if is_agy_prefix and len(candidates) > 1:
+        if len(candidates) > 1:
+            if is_agy_prefix:
+                raise SessionSlotAmbiguityError(
+                    f"ambiguous Antigravity resume for {name!r}: {len(candidates)} live slots match "
+                    f"({', '.join(sorted(candidates))}); specify an exact session name"
+                )
             raise SessionSlotAmbiguityError(
-                f"ambiguous Antigravity resume for {name!r}: {len(candidates)} live slots match "
-                f"({', '.join(sorted(candidates))}); specify an exact session name"
+                f"ambiguous existing sessions for slot {project_prefix}-{name}: {', '.join(sorted(candidates))}"
             )
     if is_agy_prefix:
         label_prefix = f"{prefix}{name}-".casefold()
@@ -597,7 +615,13 @@ def detect_repo_root():
     # inside a git worktree (--show-toplevel would return the worktree path instead,
     # causing create_worktree to nest worktrees and create circular .direnv symlinks).
     res = subprocess.run(
-        ["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True, env=_git_env(), check=False
+        ["git", "rev-parse", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     if res.returncode != 0 or not res.stdout.strip():
         return None

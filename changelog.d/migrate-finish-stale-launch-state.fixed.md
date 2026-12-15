@@ -1,0 +1,1 @@
+- Finish a session rename after the new session has launched by archiving superseded launcher metadata and scripts.

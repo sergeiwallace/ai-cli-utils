@@ -29,13 +29,15 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from conftest import tmux_runnable
 from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fixture)
-from process_ownership import watch_tmux_directory
-from process_wait import process_wait_seconds
+from process_ownership import owned_process, watch_tmux_directory
+from process_wait import process_wait_seconds, scaled
 
+from ai_cli import session_registry
 from ai_cli.session_script import get_engine_script, session_scope_slice
 
 _TMUX_RUNNABLE, _TMUX_SKIP_REASON = tmux_runnable()
@@ -130,24 +132,17 @@ def tmux_socket(monkeypatch):
         yield sock
 
 
-def _start_session(
-    sock: str,
+def _prepare_session(
     tmp_path: Path,
     session: str,
     *,
     rewrite_once_during_startup: bool,
     extra_fakes: dict[str, str] | None = None,
-    session_env: dict[str, str] | None = None,
-) -> Path:
-    """Run the generated stable script as a tmux pane, exactly as ``ai c`` does.
+) -> tuple[Path, Path, dict[str, str]]:
+    """Render the stable script and run generation acquisition against its test registry.
 
-    ``rewrite_once_during_startup`` makes the first ``ai ps cron`` -- which the child
-    runs after taking its baseline mtime and before its loop-top check -- give the
-    stable script a new mtime, the way a concurrent ``ai c`` or ``ai update`` does.
-    ``extra_fakes`` adds stand-in executables, by name, ahead of the real ones on PATH.
-    ``session_env`` seeds session-scoped variables via ``tmux new-session -e`` without
-    placing them in the tmux server environment.
-    Returns the file the stand-in agent appends its pid to when it starts.
+    A requested rewrite changes the mtime during the first ``ai ps cron`` call, after
+    the child takes its baseline. Extra fakes replace executables on the pane's PATH.
     """
     started = tmp_path / "started"
     fake_bin = tmp_path / "fakes"
@@ -162,12 +157,20 @@ def _start_session(
         if rewrite_once_during_startup
         else ""
     )
-    (fake_bin / "ai").write_text(
+    fakes = dict(extra_fakes or {})
+    fake_ai = fakes.pop(
+        "ai",
         "#!/bin/sh\n"
         f'if [ "$1" = sessions ] && [ "$2" = _sequence ]; then exec {shlex.quote(sys.executable)} -m ai_cli.main "$@"; fi\n'
         f"{rewrite}"
         'if [ "$1" = internal ] && [ "$2" = get-version ]; then printf "%s\\n" unknown; fi\n'
-        "exit 0\n"
+        "exit 0\n",
+    )
+    interpreter, fake_ai_body = fake_ai.split("\n", 1)
+    (fake_bin / "ai").write_text(
+        f"{interpreter}\n"
+        f'if [ "$1" = sessions ] && [ "$2" = _begin ]; then exec {shlex.quote(sys.executable)} -m ai_cli.main "$@"; fi\n'
+        f"{fake_ai_body}"
     )
     (fake_bin / "claude").write_text(
         f"#!{sys.executable}\nimport os, time\n"
@@ -177,19 +180,43 @@ def _start_session(
     if not _host_stat_is_gnu():
         (fake_bin / "stat").write_text(_GNU_STAT)
     (fake_bin / "python3").symlink_to(sys.executable)
-    for name, body in (extra_fakes or {}).items():
+    for name, body in fakes.items():
         (fake_bin / name).write_text(body)
     for fake in fake_bin.iterdir():
         if not fake.is_symlink():
             fake.chmod(0o755)
     zdotdir = tmp_path / "zdotdir"
     zdotdir.mkdir()
-    script.write_text(get_engine_script("c", "reload", session, "c-reload-", "reload", worktree_dir=str(tmp_path)))
+    state_home = str(tmp_path / "state")
+    with patch.dict(os.environ, XDG_STATE_HOME=state_home):
+        script.write_text(
+            get_engine_script(
+                "c", session.removeprefix("c-"), session, "c-reload-", "reload", worktree_dir=str(tmp_path)
+            )
+        )
     script.chmod(0o700)
-    session_env_keys = set(session_env or ())
-    inherited = {
-        key: value for key, value in os.environ.items() if not key.startswith("DIRENV_") and key not in session_env_keys
+    env = {
+        **{key: value for key, value in os.environ.items() if not key.startswith("DIRENV_")},
+        "PATH": os.pathsep.join((str(fake_bin), os.environ.get("PATH", ""))),
+        "XDG_STATE_HOME": state_home,
+        "ZDOTDIR": str(zdotdir),
     }
+    return script, started, env
+
+
+def _start_session(
+    sock: str,
+    tmp_path: Path,
+    session: str,
+    *,
+    rewrite_once_during_startup: bool,
+    extra_fakes: dict[str, str] | None = None,
+    session_env: dict[str, str] | None = None,
+) -> Path:
+    """Run the generated supervisor as a tmux pane and return the agent's start marker."""
+    script, started, env = _prepare_session(
+        tmp_path, session, rewrite_once_during_startup=rewrite_once_during_startup, extra_fakes=extra_fakes
+    )
     session_env_flags = [flag for key, value in (session_env or {}).items() for flag in ("-e", f"{key}={value}")]
     created = subprocess.run(
         [
@@ -210,16 +237,46 @@ def _start_session(
         ],
         capture_output=True,
         text=True,
-        env={
-            **inherited,
-            "PATH": os.pathsep.join((str(fake_bin), os.environ.get("PATH", ""))),
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "ZDOTDIR": str(zdotdir),
-        },
+        env={key: value for key, value in env.items() if key not in (session_env or ())},
         check=False,
     )
     assert created.returncode == 0, created.stderr
     return started
+
+
+def test_given_fresh_agy_slot_when_the_supervisor_starts_then_the_agent_receives_its_registered_generation(
+    tmp_path, monkeypatch
+):
+    session = "g-myproject-1"
+    render = get_engine_script
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "get_engine_script",
+        lambda *_args, **_kwargs: render(
+            "g", "myproject-1", session, "g-myproject-", "myproject", worktree_dir=str(tmp_path), agy_cmd="agy"
+        ),
+    )
+    fake_agy = (
+        "#!/bin/sh\n"
+        'if [ "$1" = --version ]; then echo 1.5.14; exit 0; fi\n'
+        'if [ "$1" = models ]; then echo available; exit 0; fi\n'
+        f'printf "%s\\n" "$AI_CLI_RUN_GENERATION" >> {shlex.quote(str(tmp_path / "started"))}\n'
+    )
+    script, started, env = _prepare_session(
+        tmp_path,
+        session,
+        rewrite_once_during_startup=False,
+        extra_fakes={"agy": fake_agy, "tmux": "#!/bin/sh\nexit 1\n"},
+    )
+    with owned_process(["bash", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        _, stderr = process.communicate(timeout=scaled(30))
+
+    assert _lines(started), stderr.decode()
+    monkeypatch.setenv("XDG_STATE_HOME", env["XDG_STATE_HOME"])
+    (row,) = session_registry.load_registry()["sessions"]
+    assert row["name"] == session
+    assert _lines(started) == [row["generation"]]
+    assert "wind_down" not in row
 
 
 def _pane_history(sock: str, session: str) -> str:
@@ -241,7 +298,7 @@ def _release(pids: list[str]) -> None:
 def test_given_gnu_stat_and_an_unchanged_stable_script_when_the_session_starts_then_the_agent_starts_without_reloading(
     tmux_socket, tmp_path
 ):
-    session = "reload-steady"
+    session = "c-reload-steady"
     started = _start_session(tmux_socket, tmp_path, session, rewrite_once_during_startup=False)
     try:
         assert _wait_for_agent_start(tmux_socket, session, started), (
@@ -259,7 +316,7 @@ def test_given_gnu_stat_and_one_stable_script_rewrite_when_the_session_starts_th
     tmux_socket, tmp_path
 ):
     """The positive control: the fix must not cure the loop by disabling hot reload."""
-    session = "reload-once"
+    session = "c-reload-once"
     started = _start_session(tmux_socket, tmp_path, session, rewrite_once_during_startup=True)
     try:
         assert _wait_for_agent_start(tmux_socket, session, started), (
@@ -290,7 +347,7 @@ def test_given_no_attached_client_and_a_slow_tmux_when_the_session_starts_then_t
     slow_tmux = (
         f'#!/bin/sh\nif [ "$1" = list-clients ]; then echo poll >> {polls}; sleep 0.5; fi\nexec {real_tmux} "$@"\n'
     )
-    session = "attach-wait"
+    session = "c-attach-wait"
     started = _start_session(
         tmux_socket, tmp_path, session, rewrite_once_during_startup=False, extra_fakes={"tmux": slow_tmux}
     )
@@ -373,7 +430,7 @@ def test_given_the_account_user_manager_and_an_agent_slow_to_exit_when_its_sessi
     if runtime is None:
         pytest.skip("no user systemd manager for this account")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
-    session = f"slice-probe-{uuid.uuid4().hex[:8]}"
+    session = f"c-slice-probe-{uuid.uuid4().hex[:8]}"
     unit = session_scope_slice(session)
     assert unit is not None
     started = tmp_path / "started"

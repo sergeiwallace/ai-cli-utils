@@ -12,16 +12,16 @@ from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
-from name_fleet import HOST, OTHER_HOST, build_fleet, git
+from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, build_fleet, git
 from test_session_auto_migrate import _launch
-from test_session_migrate import NEW, OLD, run_cli, slot  # noqa: F401  (slot is a fixture)
+from test_session_migrate import NEW, OLD, run_cli, slot, stores  # noqa: F401  (slot and stores are fixtures)
 
-from ai_cli import main
+from ai_cli import main, session_migrate_cli
 from ai_cli import name_registry as reg
 
 STEM = "myrepo-box"  # the legacy slot myrepo-3 predates the host alias in names
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = [pytest.mark.usefixtures("registry_backend"), FLOW_BACKEND]
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def fleet(tmp_path, monkeypatch, slot):  # noqa: F811
     (tmp_path / "fleet").mkdir()
     fleet = build_fleet(tmp_path / "fleet", monkeypatch)
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
-    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo_root: STEM)
+    monkeypatch.setattr("ai_cli.session_migrate_cli._migration_stem", lambda repo_root: STEM)
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "box")
     fleet.slot = slot
     return fleet
@@ -40,8 +40,10 @@ def migrate(fleet, *args):
         return run_cli(["ai", "migrate-session", *args, "-r", str(fleet.slot["repo"]), "-y"])
 
 
+@pytest.mark.registry_backends("git", "sqlite")
 @pytest.mark.parametrize("refusal", ["held", "unknown", "word", "destination", "live"])
 def test_given_a_refused_target_when_migration_dry_runs_then_real_refusal_is_reported(fleet, monkeypatch, refusal):
+    """Git and SQLite: a dry run reads a local SQLite registry without creating it, a fleet registry without fetching."""
     candidate = "cleo"
     monkeypatch.setattr(reg, "common_words", lambda policy: frozenset({"cleo"}) if refusal == "word" else frozenset())
     if refusal == "held":
@@ -192,7 +194,7 @@ def test_given_a_max_length_inside_the_limits_when_migrated_then_the_name_is_no_
     (tmp_path / "fleet").mkdir()
     fleet = build_fleet(tmp_path / "fleet", monkeypatch, names=["bert", "cleo", "dora"])
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
-    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo_root: STEM)
+    monkeypatch.setattr("ai_cli.session_migrate_cli._migration_stem", lambda repo_root: STEM)
     fleet.slot = slot
 
     code, out, err = migrate(fleet, OLD, "--to-name", "--max-length", "3")
@@ -204,14 +206,14 @@ def test_given_a_max_length_inside_the_limits_when_migrated_then_the_name_is_no_
 def test_given_the_rename_failing_with_nothing_left_when_migrated_then_the_row_and_intent_are_released(
     fleet, monkeypatch
 ):
-    real = main._migrate_session_for_names
+    real = session_migrate_cli._migrate_session_for_names
 
     def fail_before_writing(repo_root, old, new, **kwargs):
         if not kwargs.get("dry_run"):
             raise RuntimeError("simulated failure before the first write")
         return real(repo_root, old, new, **kwargs)
 
-    monkeypatch.setattr(main, "_migrate_session_for_names", fail_before_writing)
+    monkeypatch.setattr(session_migrate_cli, "_migrate_session_for_names", fail_before_writing)
 
     code, out, err = migrate(fleet, OLD, "--to-name", "cleo")
 
@@ -224,7 +226,7 @@ def test_given_the_rename_failing_with_nothing_left_when_migrated_then_the_row_a
 def test_given_the_rename_failing_half_way_when_migrated_then_the_row_is_held_incomplete_and_a_rerun_resumes(
     fleet, monkeypatch
 ):
-    real = main._migrate_session_for_names
+    real = session_migrate_cli._migrate_session_for_names
     calls = {"n": 0}
 
     def fail_after_moving(repo_root, old, new, **kwargs):
@@ -236,7 +238,7 @@ def test_given_the_rename_failing_half_way_when_migrated_then_the_row_is_held_in
             raise RuntimeError("simulated failure after the worktree moved")
         return real(repo_root, old, new, **kwargs)
 
-    monkeypatch.setattr(main, "_migrate_session_for_names", fail_after_moving)
+    monkeypatch.setattr(session_migrate_cli, "_migrate_session_for_names", fail_after_moving)
 
     code, out, err = migrate(fleet, OLD, "--to-name", "cleo")
 
@@ -256,15 +258,15 @@ def test_given_the_rename_failing_half_way_when_migrated_then_the_row_is_held_in
 
 
 def test_given_an_intent_whose_rename_finished_when_reconciled_then_it_completes_once(fleet, monkeypatch):
-    real = main._complete_migration_for_names
+    real = session_migrate_cli._complete_migration_for_names
     monkeypatch.setattr(
-        main,
+        session_migrate_cli,
         "_complete_migration_for_names",
         lambda *a, **k: (_ for _ in ()).throw(reg.RegistryContendedError("simulated")),
     )
     code, _out, _err = migrate(fleet, OLD, "--to-name", "cleo")
     assert code != 0
-    monkeypatch.setattr(main, "_complete_migration_for_names", real)
+    monkeypatch.setattr(session_migrate_cli, "_complete_migration_for_names", real)
 
     first = CliRunner().invoke(main._cli_group, ["reconcile-names"])
     tip = fleet.tip()
@@ -484,9 +486,11 @@ def test_given_an_intent_with_artifacts_under_both_titles_when_reconciled_then_t
     assert json.loads(fleet.file(f"migrations/{OLD}.json"))["status"] == "intent"
 
 
+@pytest.mark.registry_backends("git", "sqlite")
 def test_given_a_session_adopted_with_a_name_when_adopted_then_the_name_is_reserved_and_index_adoption_is_unchanged(
     fleet, tmp_path
 ):
+    """Git and SQLite: the adoption plan reads a local SQLite registry without creating it, a fleet registry without fetching."""
 
     from ai_cli.cc_migrate import cc_project_dir
 
@@ -517,7 +521,7 @@ def unpublished(tmp_path, monkeypatch, slot):  # noqa: F811
     (tmp_path / "fleet").mkdir()
     fleet = build_fleet(tmp_path / "fleet", monkeypatch, publish=False)
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
-    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo_root: STEM)
+    monkeypatch.setattr("ai_cli.session_migrate_cli._migration_stem", lambda repo_root: STEM)
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "box")
     fleet.slot = slot
     return fleet
@@ -624,7 +628,7 @@ def test_given_a_migration_killed_at_a_durable_boundary_when_run_again_then_it_r
         monkeypatch.setattr(shutil, "move", die_between_moves)
     else:
         seam = "_migrate_session_for_names" if boundary == "intent-committed" else "_complete_migration_for_names"
-        real = getattr(main, seam)
+        real = getattr(session_migrate_cli, seam)
 
         def die_once(*args, **kwargs):
             if not killed and not kwargs.get("dry_run"):
@@ -632,7 +636,7 @@ def test_given_a_migration_killed_at_a_durable_boundary_when_run_again_then_it_r
                 raise _Killed
             return real(*args, **kwargs)
 
-        monkeypatch.setattr(main, seam, die_once)
+        monkeypatch.setattr(session_migrate_cli, seam, die_once)
     with pytest.raises(_Killed):
         migrate(fleet, OLD, "--to-name", "cleo")
     assert killed == [boundary]
@@ -659,7 +663,7 @@ def _named_then_host_alias_changed(fleet, monkeypatch) -> str:
     """Migrate OLD to the name cleo, then change the host alias from box to new; returns the session's title."""
     code, out, err = migrate(fleet, OLD, "--to-name", "cleo")
     assert code == 0, out + err
-    monkeypatch.setattr("ai_cli.main._migration_stem", lambda repo_root: NEW_STEM)
+    monkeypatch.setattr("ai_cli.session_migrate_cli._migration_stem", lambda repo_root: NEW_STEM)
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "new")
     return f"{STEM}-cleo"
 
@@ -700,14 +704,14 @@ def test_given_a_host_alias_change_when_the_own_name_rename_fails_with_nothing_l
 ):
     titled = _named_then_host_alias_changed(fleet, monkeypatch)
     before = fleet.rows()["cleo"]
-    real = main._migrate_session_for_names
+    real = session_migrate_cli._migrate_session_for_names
 
     def fail_before_writing(repo_root, old, new, **kwargs):
         if not kwargs.get("dry_run"):
             raise RuntimeError("simulated failure before the first write")
         return real(repo_root, old, new, **kwargs)
 
-    monkeypatch.setattr(main, "_migrate_session_for_names", fail_before_writing)
+    monkeypatch.setattr(session_migrate_cli, "_migrate_session_for_names", fail_before_writing)
 
     code, out, err = migrate(fleet, titled, "--to-name", "cleo")
 
@@ -733,3 +737,45 @@ def test_given_a_name_held_by_another_holder_when_a_session_migrates_to_it_then_
     assert code != 0
     assert "cleo is held by" in out + err
     assert fleet.tip() == tip
+
+
+def test_given_a_first_named_session_when_migrated_to_a_new_label_with_the_same_name_then_name_chief_and_beads_follow(
+    fleet,
+    stores,  # noqa: F811
+):
+    """A chief whose label changed (``firstmate`` to ``fm``) keeps its first name, its registration and its issues."""
+    from test_session_migrate import _seed_chief
+
+    repo = fleet.slot["repo"]
+    labelled, old, new = f"{STEM}-firstmate-3", f"{STEM}-firstmate-ada", f"{STEM}-fm-ada"
+    assert migrate(fleet, OLD, labelled)[0] == 0
+    code, out, err = migrate(fleet, labelled, "--to-name", "ada")
+    assert code == 0, out + err
+    assert (repo / ".worktrees" / old).is_dir()
+    chief = _seed_chief(name=old)
+
+    code, out, err = migrate(fleet, old, new)
+
+    assert code == 0, out + err
+    assert (repo / ".worktrees" / new / "uncommitted.txt").read_text(encoding="utf-8") == "work in progress\n"
+    assert not (repo / ".worktrees" / old).exists()
+    row = fleet.rows()["ada"]
+    assert (row["title"], row["label"]) == (new, "fm")
+    registration = json.loads(chief["registration"].read_text(encoding="utf-8"))
+    assert (registration["native_agent_name"], registration["tmux_target"]) == (new, f"c-r-{new}")
+    registry = json.loads(chief["registry"].read_text(encoding="utf-8"))
+    assert registry["firstmate_session"] == f"{new}@host"
+    assignees = {i["id"]: i["assignee"] for s in json.loads(stores["db"].read_text())["stores"].values() for i in s}
+    assert (assignees["TST-1"], assignees["TST-2"]) == (new, new)
+
+
+def test_given_a_first_named_session_when_migrated_to_another_first_name_by_hand_then_it_is_still_refused(fleet):
+    repo = fleet.slot["repo"]
+    assert migrate(fleet, OLD, f"{STEM}-firstmate-3")[0] == 0
+    assert migrate(fleet, f"{STEM}-firstmate-3", "--to-name", "ada")[0] == 0
+
+    code, out, err = migrate(fleet, f"{STEM}-firstmate-ada", f"{STEM}-fm-cleo")
+
+    assert code != 0
+    assert "--to-name" in out + err
+    assert (repo / ".worktrees" / f"{STEM}-firstmate-ada").is_dir()

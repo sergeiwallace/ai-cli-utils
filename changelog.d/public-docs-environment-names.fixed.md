@@ -1,0 +1,1 @@
+- The public-repository naming guard now scans `docs/` too, after the last private environment name there was replaced with a placeholder.

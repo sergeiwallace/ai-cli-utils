@@ -11,18 +11,21 @@ import itertools
 
 import pytest
 from launch_naming import record_stopped_session
-from name_fleet import HOST, HOST_ALIAS, OTHER_HOST, REPO, STEM, build_fleet, quiet_reporter
+from name_fleet import FLOW_BACKEND, HOST, HOST_ALIAS, OTHER_HOST, REPO, STEM, build_fleet, quiet_reporter
 
 from ai_cli import main, session_title
 from ai_cli import name_registry as reg
+from ai_cli.session_cli import command as cli_command
+from ai_cli.session_launch import identity as launch_identity
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = FLOW_BACKEND
 
 LIVE_TMUX: list[str] = []
 
 
 @pytest.fixture
-def fleet(tmp_path, monkeypatch):
+def fleet(tmp_path, monkeypatch, registry_backend):
+    """A fleet on each registry backend; a test that needs no registry runs once."""
     monkeypatch.setenv("AI_CLI_SESSION_NAMES", "1")
     monkeypatch.delenv("AI_CLI_SESSION_NAME_WITH_LABEL", raising=False)
     LIVE_TMUX.clear()
@@ -33,7 +36,7 @@ def fleet(tmp_path, monkeypatch):
 
 def resolve(name: str = "", *, dry_run: bool = False, engine: str = "c", **naming):
     reporter, stream = quiet_reporter()
-    identity = main._resolve_session_identity(
+    identity = launch_identity._resolve_session_identity(
         engine,
         STEM,
         name,
@@ -41,7 +44,7 @@ def resolve(name: str = "", *, dry_run: bool = False, engine: str = "c", **namin
         is_remote=False,
         use_tmux=True,
         legacy_prefix=REPO,
-        naming=main._NamingRequest(**naming),
+        naming=launch_identity._NamingRequest(**naming),
         repo=REPO,
         repo_alias=REPO,
         host_alias=HOST_ALIAS,
@@ -55,7 +58,7 @@ def resolve(name: str = "", *, dry_run: bool = False, engine: str = "c", **namin
 def refused(name: str = "", **naming) -> tuple[int, str]:
     reporter, stream = quiet_reporter()
     with pytest.raises(SystemExit) as caught:
-        main._resolve_session_identity(
+        launch_identity._resolve_session_identity(
             "c",
             STEM,
             name,
@@ -63,7 +66,7 @@ def refused(name: str = "", **naming) -> tuple[int, str]:
             is_remote=False,
             use_tmux=True,
             legacy_prefix=REPO,
-            naming=main._NamingRequest(**naming),
+            naming=launch_identity._NamingRequest(**naming),
             repo=REPO,
             repo_alias=REPO,
             host_alias=HOST_ALIAS,
@@ -201,24 +204,27 @@ _RULE_KIND = {
 }
 
 
-@pytest.mark.parametrize(
-    ("label", "custom", "flag", "policy"),
-    list(itertools.product([False, True], [False, True], [None, "with", "no"], ["keep", "drop"])),
-)
-def test_given_every_feasible_combination_when_composed_then_exactly_one_rule_decides_it(label, custom, flag, policy):
-    rule = _table(label, custom, flag, policy)
-    arguments = {
-        "label": "probe" if label else None,
-        "custom": "cleo" if custom else None,
-        "flag": flag,
-        "policy": policy,
-    }
+def test_given_every_feasible_combination_when_composed_then_exactly_one_rule_decides_it():
+    wrong = []
+    for label, custom, flag, policy in itertools.product(
+        [False, True], [False, True], [None, "with", "no"], ["keep", "drop"]
+    ):
+        rule = _table(label, custom, flag, policy)
+        arguments = {
+            "label": "probe" if label else None,
+            "custom": "cleo" if custom else None,
+            "flag": flag,
+            "policy": policy,
+        }
+        try:
+            got = session_title.compose_kind(**arguments)
+        except session_title.TitleError:
+            got = "refused"
+        want = "refused" if rule in ("R3", "R9") else _RULE_KIND[rule]
+        if got != want:
+            wrong.append(f"{rule} {arguments}: {got!r}, expected {want!r}")
 
-    if rule in ("R3", "R9"):
-        with pytest.raises(session_title.TitleError):
-            session_title.compose_kind(**arguments)
-    else:
-        assert session_title.compose_kind(**arguments) == _RULE_KIND[rule]
+    assert not wrong, "\n".join(wrong)
 
 
 # --- T-3.5 ------------------------------------------------------------------------------
@@ -261,7 +267,7 @@ def test_given_the_short_and_long_name_flags_when_parsed_then_they_mean_the_same
     def capture(ctx, **options):
         seen.append({"options": options, "args": list(ctx.args)})
 
-    command = main.click.command(context_settings=main.SESSION_CONTEXT)(main._session_options(capture))
+    command = main.click.command(context_settings=cli_command.SESSION_CONTEXT)(cli_command._session_options(capture))
     from click.testing import CliRunner
 
     runner = CliRunner()
@@ -620,7 +626,7 @@ def test_given_a_former_id_of_another_machine_when_named_positionally_then_it_st
 def test_given_a_host_with_no_alias_when_a_name_is_chosen_then_the_title_has_no_empty_segment(fleet):
     reporter, _stream = quiet_reporter()
 
-    _, title = main._resolve_session_identity(
+    _, title = launch_identity._resolve_session_identity(
         "c",
         REPO,
         "",
@@ -628,7 +634,7 @@ def test_given_a_host_with_no_alias_when_a_name_is_chosen_then_the_title_has_no_
         is_remote=False,
         use_tmux=True,
         legacy_prefix=None,
-        naming=main._NamingRequest(custom="cleo"),
+        naming=launch_identity._NamingRequest(custom="cleo"),
         repo=REPO,
         repo_alias=REPO,
         host_alias="",

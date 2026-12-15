@@ -22,19 +22,19 @@ from launch_naming import NAMED, human_names  # noqa: F401
 from process_ownership import reap, spawn_owned_python
 
 from ai_cli import direnv_exec
-from ai_cli.main import (
-    _bare_engine_command,
+from ai_cli.main import _find_cc_session_by_title
+from ai_cli.session import build_session_name, find_next_index
+from ai_cli.session_launch.claude_resume import (
     _cc_project_dir,
     _cc_record_liveness,
     _cc_session_is_live,
     _confirm_mismatched_title_resume,
-    _do_session_launch,
-    _find_cc_session_by_title,
     _find_cc_session_candidates_by_title,
     _find_lone_mismatched_cc_session,
     _LiveClaudeSessionError,
 )
-from ai_cli.session import build_session_name, find_next_index
+from ai_cli.session_launch.engine_command import _bare_engine_command
+from ai_cli.session_launch.launch import _do_session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry", "human_names")
 
@@ -430,7 +430,7 @@ def test_given_live_title_matched_session_when_bare_claude_then_refuses_duplicat
     transcript = _write_transcript(_cc_project_dir(target), session_id, "kg-1")
     os.utime(transcript, (1, 1))
     pid = 4242
-    monkeypatch.setattr("ai_cli.main._cc_session_is_live", lambda _transcript: (True, pid))
+    monkeypatch.setattr("ai_cli.session_launch.claude_resume._cc_session_is_live", lambda _transcript: (True, pid))
 
     with pytest.raises(_LiveClaudeSessionError) as exc_info:
         _bare_engine_command("c", "kg-1", target, None, "--no-sandbox", [])
@@ -447,7 +447,7 @@ def test_given_live_bare_claude_when_no_matching_tmux_session_then_launch_aborts
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     session_id = "abababab-0000-4000-8000-000000000006"
     transcript = _write_transcript(_cc_project_dir(real_repo), session_id, "kg-tst-ada")
-    monkeypatch.setattr("ai_cli.main._cc_session_is_live", lambda _transcript: (True, 4242))
+    monkeypatch.setattr("ai_cli.session_launch.claude_resume._cc_session_is_live", lambda _transcript: (True, 4242))
 
     with (
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
@@ -470,7 +470,7 @@ def test_given_live_claude_when_matching_tmux_session_then_bare_launch_reattache
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     session_id = "bcbcbcbc-0000-4000-8000-000000000006"
     _write_transcript(_cc_project_dir(real_repo), session_id, "kg-tst-ada")
-    monkeypatch.setattr("ai_cli.main._cc_session_is_live", lambda _transcript: (True, 4242))
+    monkeypatch.setattr("ai_cli.session_launch.claude_resume._cc_session_is_live", lambda _transcript: (True, 4242))
     execs: list[tuple[str, list[str]]] = []
     real_run = subprocess.run
 
@@ -889,7 +889,7 @@ def test_given_bare_launch_when_worktree_enabled_then_worktree_created_and_enter
 
     with (
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
-        patch("ai_cli.main._pty_handoff", return_value=fake_execvp),
+        patch("ai_cli.session_launch.terminal._pty_handoff", return_value=fake_execvp),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
@@ -948,12 +948,12 @@ def test_given_bare_launch_when_repo_has_envrc_then_execs_under_direnv(real_repo
 
     with (
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
-        patch("ai_cli.main._pty_handoff", return_value=fake_execvp),
-        patch("ai_cli.main._direnv_env_usable", return_value=True),
+        patch("ai_cli.session_launch.terminal._pty_handoff", return_value=fake_execvp),
+        patch("ai_cli.session_launch.terminal._direnv_env_usable", return_value=True),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
-        patch("ai_cli.main._prepare_project_environment"),
+        patch("ai_cli.session_launch.terminal._prepare_project_environment"),
         patch("ai_cli.trust.ensure_workspace_trusted"),
     ):
         with pytest.raises(SystemExit):
@@ -979,7 +979,7 @@ def test_given_bare_launch_when_no_worktree_flag_then_runs_in_repo_root(real_rep
 
     with (
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
-        patch("ai_cli.main._pty_handoff", return_value=fake_execvp),
+        patch("ai_cli.session_launch.terminal._pty_handoff", return_value=fake_execvp),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),

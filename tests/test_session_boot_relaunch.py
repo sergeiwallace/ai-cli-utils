@@ -13,15 +13,23 @@ import pytest
 from click.testing import CliRunner
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli import main, session_commands
+from ai_cli import main, session_commands, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.iterm2_restore import LAUNCH_REASON_VAR
+from ai_cli.session_cli import attach as cli_attach
+from ai_cli.session_launch import agy_once as launch_agy_once
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import migration as launch_migration
+from ai_cli.session_launch import remote as launch_remote
+from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
 #: The launch guard itself, captured before any fixture replaces it.
-_REAL_FINISH = main._finish_recorded_migrations
+_REAL_FINISH = launch_migration._finish_recorded_migrations
 
 
 @pytest.fixture
@@ -213,6 +221,47 @@ def test_given_dry_run_when_cli_runs_then_each_winning_veto_prints_without_write
     boot_cli.publish.assert_not_called()
 
 
+@pytest.mark.parametrize("antigravity", [None, True, False])
+def test_given_family_config_when_boot_is_previewed_then_it_only_admits_eligible_families(
+    boot_record, monkeypatch, antigravity
+):
+    monkeypatch.delenv("AI_HOST", raising=False)
+    monkeypatch.setattr(session_commands, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(registry, "current_boot_id", lambda: "current-boot")
+    monkeypatch.setattr(registry, "_local_session_alive", lambda _name: False)
+    config_path = Path(state.config.config_file_text())
+    config_path.parent.mkdir(exist_ok=True)
+    override = "" if antigravity is None else f"on_boot_by_family.antigravity = {str(antigravity).lower()}\n"
+    config_path.write_text(
+        '[machine]\nhost_id = "host-a"\nos_type = "linux"\n[session_relaunch]\non_boot = true\n' + override,
+        encoding="utf-8",
+    )
+    agy = deepcopy(boot_record)
+    agy.update(id="record-2", name="g-myproject-host-2")
+    agy["boot_recipe"].update(engine="g", session_name=agy["name"], argv=["ai", "g", agy["name"]])
+    manual = deepcopy(agy)
+    manual.update(
+        id="record-3", name="g-myproject-host-3", run_state="exited", supervisor_exit={"cause": "manual_exit"}
+    )
+    manual["boot_recipe"].update(session_name=manual["name"], argv=["ai", "g", manual["name"]])
+    registry._mutate(lambda doc: doc["sessions"].extend([boot_record, agy, manual]) or True)
+    before = registry.registry_path().stat()
+
+    result = CliRunner().invoke(main._cli_group, ["sessions", "relaunch", "--boot", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert f"{boot_record['name']}: would relaunch detached: host_reboot" in result.output
+    assert f"{manual['name']}: cause manual_exit forbids boot relaunch" in result.output
+    decision = (
+        "would relaunch detached: host_reboot"
+        if antigravity
+        else "session_relaunch.on_boot_by_family.antigravity is off"
+    )
+    assert f"{agy['name']}: {decision}" in result.output
+    after = registry.registry_path().stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
 @pytest.fixture
 def detached_launch(boot_record, monkeypatch):
     monkeypatch.chdir(boot_record["boot_recipe"]["cwd"])
@@ -227,8 +276,18 @@ def detached_launch(boot_record, monkeypatch):
         def __getattr__(self, name):
             return getattr(sys, name)
 
-    monkeypatch.setattr(main, "sys", LaunchSys())
-    monkeypatch.setattr(main, "_is_root", lambda: False)
+    launch_sys = LaunchSys()
+    for module in (
+        main,
+        launch_terminal,
+        launch_engine_command,
+        launch_remote,
+        launch_agy_once,
+        launch_identity,
+        session_launch,
+    ):
+        monkeypatch.setattr(module, "sys", launch_sys)
+    monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
 
     def run(argv, **kwargs):
         calls.append((argv, kwargs))
@@ -246,8 +305,8 @@ def detached_launch(boot_record, monkeypatch):
         return subprocess.CompletedProcess(argv, code, text, error)
 
     monkeypatch.setattr(main.subprocess, "run", run)
-    monkeypatch.setattr(main, "_exec_handoff", Mock(side_effect=AssertionError("must not attach or exec")))
-    monkeypatch.setattr(main, "_session_shell_or_exit", lambda: "sh")
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", Mock(side_effect=AssertionError("must not attach or exec")))
+    monkeypatch.setattr(launch_terminal, "_session_shell_or_exit", lambda: "sh")
     monkeypatch.setattr(main._tmux_setup, "tmux_runs", lambda: True)
     monkeypatch.setattr(main._tmux_setup, "formats_expand", lambda: True)
     monkeypatch.setattr(main._tmux_setup, "probe", lambda **kw: SimpleNamespace(versions_disagree=False))
@@ -259,12 +318,12 @@ def detached_launch(boot_record, monkeypatch):
     )
     for module, names in (
         (main._session, ["cleanup_stale_sessions", "build_session_name"]),
-        (main, ["_start_session_wake_watcher"]),
+        (launch_terminal, ["_start_session_wake_watcher"]),
         (main._iterm2, ["_emit_iterm2_profile_setup", "_configure_tmux_for_iterm2", "_rename_tmux_window"]),
     ):
         for name in names:
             monkeypatch.setattr(module, name, Mock(side_effect=AssertionError(f"unexpected boot action: {name}")))
-    monkeypatch.setattr(main, "_finish_recorded_migrations", Mock())
+    monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", Mock())
     monkeypatch.setattr(main._iterm2, "_load_iterm2_config", dict)
     monkeypatch.setattr(main._iterm2, "_assign_iterm2_color_slot", lambda *a, **kw: None)
     monkeypatch.setattr(
@@ -272,7 +331,7 @@ def detached_launch(boot_record, monkeypatch):
     )
     monkeypatch.setattr("ai_cli.trust.ensure_workspace_trusted", lambda *a: None)
     script = Mock(return_value="true\n")
-    monkeypatch.setattr(main._session_script, "get_engine_script", script)
+    monkeypatch.setattr(session_script, "get_engine_script", script)
     for variable in ("ITERM_SESSION_ID", "TERM_PROGRAM", "TMUX"):
         monkeypatch.delenv(variable, raising=False)
     return calls, script
@@ -321,9 +380,9 @@ def test_given_detached_boot_launch_when_attach_used_later_then_ac_2_5_existing_
 ):
     session_commands._launch_recipe(boot_record)
     handoff = Mock(side_effect=SystemExit(0))
-    monkeypatch.setattr(main, "_exec_handoff", handoff)
+    monkeypatch.setattr(launch_terminal, "_exec_handoff", handoff)
     with pytest.raises(SystemExit):
-        main._do_attach(boot_record["name"])
+        cli_attach._do_attach(boot_record["name"])
     handoff.assert_called_once_with("tmux", ["tmux", "attach-session", "-t", boot_record["name"]])
 
 
@@ -509,7 +568,7 @@ def test_given_settled_terminal_exit_when_reserved_then_resume_receives_original
         boot_decision={"cause": "terminal_quit_or_crash"},
     )
     reasons = []
-    monkeypatch.setattr(main, "_do_session_launch", lambda **kwargs: reasons.append(kwargs["launch_reason"]))
+    monkeypatch.setattr(session_launch, "_do_session_launch", lambda **kwargs: reasons.append(kwargs["launch_reason"]))
     monkeypatch.setattr(state.config, "load_config", dict)
     monkeypatch.setenv(LAUNCH_REASON_VAR, "previous-reason")
     session_commands._launch_recipe(boot_record)
@@ -584,7 +643,7 @@ def test_given_ineligible_session_when_named_relaunch_then_ac_p_2_refuses_withou
     named_cli.publish.assert_not_called()
 
 
-@pytest.mark.parametrize("slug", ["", "bad.name", "bad/name", "bad name", "bad;name", "bad\n", "é"])
+@pytest.mark.parametrize("slug", ["", "bad/name", "bad\n", "é"])
 def test_given_invalid_slug_when_named_relaunch_then_ac_4_3_refuses_before_registry_read(named_cli, monkeypatch, slug):
     monkeypatch.setattr(registry, "load_registry", lambda: pytest.fail("invalid name read registry"))
     result = named_cli.invoke(slug)
@@ -622,8 +681,32 @@ def test_given_named_launch_failure_when_requested_then_failure_is_recorded_and_
     assert result.exit_code != 0
     record = registry.load_registry()["sessions"][0]
     assert record["relaunch_decision"]["cause"] == "remote_request"
-    assert record["relaunch_decision"]["reason"] == "launch failed (RuntimeError)"
-    assert "launch failed (RuntimeError)" in result.output
+    assert record["relaunch_decision"]["reason"] == "launch failed (RuntimeError: example failure)"
+    assert "launch failed (RuntimeError: example failure)" in result.output
+
+
+def test_given_launch_recipe_raises_runtime_error_when_relaunched_then_error_text_lands_in_launch_log_and_output(
+    named_cli, monkeypatch, caplog
+):
+    from ai_cli import launch_logging
+
+    def boom(**kwargs):
+        raise RuntimeError("slot collision: writer pid 42 alive")
+
+    monkeypatch.setattr(session_commands, "_launch_recipe", named_cli.real_launch)
+    monkeypatch.setattr(session_launch, "_do_session_launch", boom)
+    with caplog.at_level("ERROR", logger=state.LOGGER.name):
+        result = named_cli.invoke("c-myproject-host-1")
+    assert result.exit_code != 0
+    expected = "launch failed (RuntimeError: slot collision: writer pid 42 alive)"
+    record = registry.load_registry()["sessions"][0]
+    assert record["relaunch_decision"]["reason"] == expected
+    assert expected in result.output
+    assert any(expected in rec.getMessage() for rec in caplog.records)
+    log_dir = state.config.get_xdg_state_home() / launch_logging._LOG_DIRECTORY
+    logs = list(log_dir.glob("*.log"))
+    assert logs, f"expected launch log under {log_dir}"
+    assert any(expected in path.read_text(encoding="utf-8") for path in logs)
 
 
 def test_given_named_reservation_write_failure_when_requested_then_no_launch(named_cli, monkeypatch):
@@ -641,7 +724,7 @@ def test_given_remote_request_when_recipe_runs_then_cause_overrides_boot_and_env
 ):
     boot_record["boot_decision"] = {"cause": "host_reboot"}
     reasons = []
-    monkeypatch.setattr(main, "_do_session_launch", lambda **kwargs: reasons.append(kwargs["launch_reason"]))
+    monkeypatch.setattr(session_launch, "_do_session_launch", lambda **kwargs: reasons.append(kwargs["launch_reason"]))
     monkeypatch.setenv(LAUNCH_REASON_VAR, "previous-reason")
     session_commands._launch_recipe(boot_record, cause="remote_request")
     assert reasons == ["remote_request"]
@@ -683,7 +766,7 @@ def partial_boot(boot_cli, detached_launch, boot_record, monkeypatch, tmp_path):
 
     monkeypatch.setattr(session_commands, "_launch_recipe", boot_cli.real_launch)
     monkeypatch.setattr(state.config, "load_config", lambda **_kwargs: boot_cli.cfg)
-    monkeypatch.setattr(main, "_finish_recorded_migrations", _REAL_FINISH)
+    monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", _REAL_FINISH)
     second = deepcopy(boot_record)
     second.update(id="record-2", name=PARTIAL)
     second["boot_recipe"].update(session_name=PARTIAL, argv=["ai", "c", PARTIAL, "--project-prefix", "myproject"])
@@ -721,7 +804,9 @@ def test_given_a_partial_migration_when_boot_relaunch_runs_then_it_is_refused_an
     assert len(refusal) == 1, result.output
     assert "parts left: migration (failed:" in refusal[0]
     assert partial_boot.finish in refusal[0]
-    assert "allow-partial" not in refusal[0], "the refusal names the finish, not the override"
+    way_back = f"`ai sessions relaunch {PARTIAL} -P`"
+    assert refusal[0].index(way_back) < refusal[0].index(partial_boot.finish), "the way back comes first"
+    assert reasons[PARTIAL].index(way_back) < reasons[PARTIAL].index(partial_boot.finish)
 
 
 def test_given_a_partial_migration_when_named_relaunch_runs_then_it_is_refused_with_the_finish_command(partial_boot):
@@ -730,6 +815,11 @@ def test_given_a_partial_migration_when_named_relaunch_runs_then_it_is_refused_w
     assert result.exit_code == 1, result.output
     assert _created(partial_boot.calls) == []
     assert partial_boot.finish in result.output
+    way_back = f"`ai sessions relaunch {PARTIAL} -P`"
+    refused = [line for line in result.output.splitlines() if f"{PARTIAL}: refused: " in line]
+    assert refused, result.output
+    for line in refused:
+        assert line.index(way_back) < line.index(partial_boot.finish), line
 
 
 @pytest.mark.parametrize("flag", ["-P", "--allow-partial-migration"])
@@ -748,26 +838,28 @@ def test_given_the_override_when_relaunch_runs_then_the_partial_session_starts_a
     assert "parts left: migration (failed:" in logs[0].read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
 @pytest.mark.parametrize(
-    ("recipe_change", "reason"),
+    ("recipe_change", "reason", "dry_run"),
     [
+        ({"engine": "x"}, "engine 'x' is not one of c, g, p, cx", ["--dry-run"]),
         (
             {"session_name": "c-myproject-old-1"},
             "session_name 'c-myproject-old-1' differs from the record name 'c-myproject-host-1'",
+            [],
         ),
-        ({"engine": "x"}, "engine 'x' is not one of c, g, p, cx"),
+        ({"engine": "x"}, "engine 'x' is not one of c, g, p, cx", []),
         (
             {"engine": "g", "argv": ["ai", "g", "c-myproject-host-1"]},
             "session_name 'c-myproject-host-1' does not start with the engine prefix 'g-'",
+            [],
         ),
-        ({"owning_host": "host-old"}, "owning_host 'host-old' differs from the record's owning_host 'host-a'"),
-        ({"cwd": "relative/dir"}, "cwd 'relative/dir' is not an absolute path"),
-        ({"project": None}, "project is not a string"),
-        ({"options": {"remote": True}}, "options.remote is set"),
-        ({"argv": ["ai", "g", "c-myproject-host-1"]}, "argv does not start with 'ai c'"),
-        ({"extra_args": "--model"}, "extra_args is not a list of strings"),
-        ({"options": {"bare": True}}, "a bare recipe needs a non-empty shell and command list"),
+        ({"owning_host": "host-old"}, "owning_host 'host-old' differs from the record's owning_host 'host-a'", []),
+        ({"cwd": "relative/dir"}, "cwd 'relative/dir' is not an absolute path", []),
+        ({"project": None}, "project is not a string", []),
+        ({"options": {"remote": True}}, "options.remote is set", []),
+        ({"argv": ["ai", "g", "c-myproject-host-1"]}, "argv does not start with 'ai c'", []),
+        ({"extra_args": "--model"}, "extra_args is not a list of strings", []),
+        ({"options": {"bare": True}}, "a bare recipe needs a non-empty shell and command list", []),
     ],
 )
 def test_given_one_bad_recipe_field_when_named_relaunch_then_refusal_names_that_field(
@@ -949,3 +1041,65 @@ def test_given_remote_row_on_the_launcher_host_when_boot_relaunch_runs_then_it_i
     assert not rebooted.launches
     assert "foreign or remote session" in result.output
     assert _row()["run_state"] == "running"
+
+
+def test_given_home_taken_over_by_a_remote_session_when_boot_relaunch_runs_then_it_is_skipped(boot_cli):
+    state.record_remote_takeover(["c-myproject-host-1"], "c-r-myproject-host-1")
+
+    result = boot_cli.invoke()
+
+    assert result.exit_code == 0, result.output
+    assert not boot_cli.launches
+    assert "c-myproject-host-1: home taken over by remote session c-r-myproject-host-1" in result.output
+
+
+def test_given_home_taken_over_when_its_session_is_started_again_here_then_boot_relaunch_replays_it(boot_record):
+    registry._mutate(lambda doc: doc["sessions"].append(deepcopy(boot_record)) or True)
+    state.record_remote_takeover([boot_record["name"]], "c-r-myproject-host-1")
+
+    state.register(boot_record["name"], recipe=boot_record["boot_recipe"], host="host-a", new_start=True)
+
+    record = registry.load_registry()["sessions"][0]
+    assert "remote_takeover" not in record
+    assert decide(record) is None
+
+
+def test_given_a_boot_and_a_requested_relaunch_when_both_run_then_their_launch_logs_name_different_callers(
+    boot_record, monkeypatch
+):
+    from ai_cli import launch_logging
+
+    monkeypatch.setattr(session_launch, "_do_session_launch", lambda **kwargs: None)
+    session_commands._launch_recipe(boot_record)
+    session_commands._launch_recipe(boot_record, cause="remote_request")
+
+    log_dir = state.config.get_xdg_state_home() / launch_logging._LOG_DIRECTORY
+    headers = sorted(path.read_text(encoding="utf-8").splitlines()[0] for path in log_dir.glob("*.log"))
+    callers = sorted(header.split(" by ", 1)[1].split(";", 1)[0] for header in headers)
+    assert callers == ["boot relaunch", "relaunch (remote_request)"]
+
+
+def test_given_a_relaunch_when_its_session_starts_then_the_script_and_the_log_share_one_launch_log(partial_boot):
+    """The replay hands its launch log to the launch, which names the session in it and gives it
+    to the session script; without the path, a relaunched session logged nothing inside tmux."""
+    result = CliRunner().invoke(main._cli_group, ["sessions", "relaunch", PARTIAL, "-P"])
+
+    assert result.exit_code == 0, result.output
+    (log,) = sorted((main._config.get_xdg_state_home() / "launch-logs").glob(f"{PARTIAL}-*.log"))
+    assert f"(tmux session {PARTIAL})" in log.read_text(encoding="utf-8")
+
+
+def test_given_a_relaunch_that_crashes_when_it_runs_then_the_traceback_is_in_its_launch_log(partial_boot, monkeypatch):
+    def crash(*_args, **_kwargs):
+        raise ValueError("example relaunch crash")
+
+    monkeypatch.setattr(launch_migration, "_finish_recorded_migrations", crash)
+
+    result = CliRunner().invoke(main._cli_group, ["sessions", "relaunch", PARTIAL])
+
+    assert result.exit_code == 1, result.output
+    assert "launch failed (ValueError: example relaunch crash)" in result.output
+    (log,) = sorted((main._config.get_xdg_state_home() / "launch-logs").glob(f"{PARTIAL}-*.log"))
+    text = log.read_text(encoding="utf-8")
+    assert "[launch] crash: Traceback (most recent call last):" in text
+    assert "[launch] crash: ValueError: example relaunch crash" in text

@@ -35,17 +35,20 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import is_update_child
 
-from ai_cli import main
-from ai_cli.main import (
+from ai_cli import main, self_update
+from ai_cli.main import cli
+from ai_cli.self_update import (
     SKIP_AUTO_UPDATE_ENV,
     UPDATE_VERBOSE_ENV,
     _auto_update_if_stale,
     _do_update_or_deploy,
-    _install_decision,
     _installed_source_fingerprint,
-    cli,
-    trigger_background_update,
 )
+from ai_cli.session_cli import install as cli_install
+from ai_cli.session_cli import services as cli_services
+from ai_cli.session_cli.install import _install_decision, trigger_background_update
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import terminal as launch_terminal
 
 PYPROJECT = '[project]\nname = "myproject"\nversion = "0.1.0"\n'
 
@@ -114,13 +117,13 @@ def launch_version_check(tmp_path, monkeypatch, project, state):
         return MagicMock(returncode=0, stdout="", stderr="")
 
     with (
-        patch.object(main, "_auto_update_if_stale", new=_auto_update_if_stale),
-        patch.object(main, "_ensure_dolt_server"),
-        patch.object(main, "trigger_background_update"),
-        patch.object(main, "_running_uv_tool_venv", return_value=None),
+        patch.object(self_update, "_auto_update_if_stale", new=_auto_update_if_stale),
+        patch.object(cli_services, "_ensure_dolt_server"),
+        patch.object(cli_install, "trigger_background_update"),
+        patch.object(self_update, "_running_uv_tool_venv", return_value=None),
         patch.object(main._tunnel, "_ensure_nats_tunnel"),
-        patch.object(main, "_exec_handoff", side_effect=SystemExit(42)),
-        patch.object(main, "_do_session_launch") as launch,
+        patch.object(launch_terminal, "_exec_handoff", side_effect=SystemExit(42)),
+        patch.object(session_launch, "_do_session_launch") as launch,
         patch.object(main.subprocess, "run", side_effect=run_update),
     ):
         yield launch, update_calls
@@ -153,7 +156,7 @@ def test_given_a_slow_version_check_when_launching_then_it_warns_once_and_contin
         return read_text(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", slow_read)
-    monkeypatch.setattr(main, "_LAUNCH_VERSION_CHECK_TIMEOUT", 0.05, raising=False)
+    monkeypatch.setattr(cli_install, "_LAUNCH_VERSION_CHECK_TIMEOUT", 0.05, raising=False)
     try:
         with pytest.raises(SystemExit) as exc:
             cli()
@@ -248,6 +251,17 @@ class _Launch:
             return self._install(kwargs)
         return MagicMock(returncode=0, stdout="", stderr="")
 
+    def popen(self, cmd, **kwargs):
+        res = self.run(cmd, **kwargs)
+        text = (res.stdout or "") + (res.stderr or "")
+        proc = MagicMock()
+        proc.stdout = io.StringIO(text)
+        proc.wait.return_value = res.returncode
+        proc.returncode = res.returncode
+        proc.__enter__.return_value = proc
+        proc.__exit__.return_value = False
+        return proc
+
     @property
     def installs(self) -> list[list[str]]:
         return [c for c in self.commands if "install" in c]
@@ -258,10 +272,11 @@ class _Launch:
 
     def launch(self):
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=self.project),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=self.project),
             patch("ai_cli.config.get_xdg_state_home", return_value=self.state),
             patch("shutil.which", return_value="/usr/bin/ai"),
             patch("subprocess.run", side_effect=self.run),
+            patch("subprocess.Popen", side_effect=self.popen),
         ):
             _auto_update_if_stale({"deploy": {"project_path": str(self.project)}})
 
@@ -378,7 +393,7 @@ class TestQuietOutput:
             return MagicMock(returncode=0, stdout="", stderr="")
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=project),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=project),
             patch("ai_cli.config.get_xdg_state_home", return_value=state),
             patch("shutil.which", return_value="/usr/bin/ai"),
             patch("subprocess.run", side_effect=failing_run),
@@ -421,11 +436,22 @@ class TestEscapeHatches:
             calls.append((list(cmd), kwargs))
             return MagicMock(returncode=0, stdout="", stderr="")
 
+        def fake_popen(cmd, **kwargs):
+            res = fake_run(cmd, **kwargs)
+            proc = MagicMock()
+            proc.stdout = io.StringIO("")
+            proc.wait.return_value = res.returncode
+            proc.returncode = res.returncode
+            proc.__enter__.return_value = proc
+            proc.__exit__.return_value = False
+            return proc
+
         with (
             patch("sys.argv", ["ai", "update", "--quiet", "--verbose"]),
             patch("ai_cli.config.load_config", return_value={"deploy": {"project_path": str(project)}}),
             patch("ai_cli.config.get_xdg_state_home", return_value=project / "state"),
             patch("subprocess.run", side_effect=fake_run),
+            patch("subprocess.Popen", side_effect=fake_popen),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -443,6 +469,7 @@ class TestEscapeHatches:
         with (
             patch("ai_cli.config.get_xdg_state_home", return_value=state),
             patch("subprocess.run", side_effect=launch.run),
+            patch("subprocess.Popen", side_effect=launch.popen),
         ):
             with pytest.raises(SystemExit) as exc:
                 _do_update_or_deploy(
@@ -460,7 +487,9 @@ class TestEscapeHatches:
 
         with (
             patch.dict(os.environ, {SKIP_AUTO_UPDATE_ENV: raw_value}),
-            patch("ai_cli.main._find_aicli_project_path", side_effect=AssertionError("must not inspect project")),
+            patch(
+                "ai_cli.self_update._find_aicli_project_path", side_effect=AssertionError("must not inspect project")
+            ),
             patch("ai_cli.config.get_xdg_state_home", return_value=state),
             patch("subprocess.run", side_effect=launch.run),
         ):
@@ -502,6 +531,7 @@ class TestEscapeHatches:
             patch.dict(os.environ, {SKIP_AUTO_UPDATE_ENV: "1"}),
             patch("ai_cli.config.get_xdg_state_home", return_value=state),
             patch("subprocess.run", side_effect=launch.run),
+            patch("subprocess.Popen", side_effect=launch.popen),
         ):
             with pytest.raises(SystemExit) as exc:
                 _do_update_or_deploy(
@@ -521,14 +551,14 @@ class TestEscapeHatches:
             patch.dict(os.environ, {SKIP_AUTO_UPDATE_ENV: "1"}),
             patch("sys.argv", ["ai", "c", "1"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main._ensure_dolt_server"),
-            patch("ai_cli.main._ensure_wake_sidecar"),
-            patch("ai_cli.main._sync_launch_client", side_effect=AssertionError("must not sync client")),
-            patch("ai_cli.main._auto_update_if_stale", side_effect=AssertionError("must not auto-update")),
+            patch("ai_cli.session_cli.services._ensure_dolt_server"),
+            patch("ai_cli.session_cli.services._ensure_wake_sidecar"),
+            patch("ai_cli.session_cli.install._sync_launch_client", side_effect=AssertionError("must not sync client")),
+            patch("ai_cli.self_update._auto_update_if_stale", side_effect=AssertionError("must not auto-update")),
             patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
             patch("ai_cli.main._process_manager._start_stale_session_reaper_for_launch"),
-            patch("ai_cli.main.run_launch_extensions"),
-            patch("ai_cli.main._do_session_launch", side_effect=SystemExit(0)),
+            patch("ai_cli.session_cli.command.run_launch_extensions"),
+            patch("ai_cli.session_launch.launch._do_session_launch", side_effect=SystemExit(0)),
             patch("subprocess.Popen", side_effect=AssertionError("must not spawn background upgrade")),
         ):
             with pytest.raises(SystemExit) as exc:

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 from name_fleet import (
+    FLOW_BACKEND,
     HOST,
     OTHER_HOST,
     REPO,
@@ -26,17 +27,19 @@ from name_fleet import (
     publish_list,
     unrelated_write,
 )
+from process_ownership import spawn_owned
 
 from ai_cli import name_registry as reg
 from ai_cli import session_clients
 from ai_cli.cc_migrate import cc_project_dir
 from ai_cli.main import _cli_group
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = FLOW_BACKEND
 
 
 @pytest.fixture
-def fleet(tmp_path, monkeypatch):
+def fleet(tmp_path, monkeypatch, registry_backend):
+    """A fleet on each registry backend; a test that needs no registry runs once."""
     fleet = build_fleet(tmp_path, monkeypatch)
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "box")
@@ -487,7 +490,7 @@ def test_given_a_spare_release_holding_the_lock_when_an_offline_launch_wants_a_s
         if self.repo == fleet.repo and "child" not in seen:
             # Between the release's final spool check and its push: an offline launch starts,
             # and another machine lands a write first so the push is refused and retried.
-            seen["child"] = subprocess.Popen(
+            seen["child"] = spawn_owned(
                 [sys.executable, "-c", _RELEASE_RACE_CHILD, str(fleet.repo), HOST],
                 stdout=subprocess.PIPE,
                 text=True,

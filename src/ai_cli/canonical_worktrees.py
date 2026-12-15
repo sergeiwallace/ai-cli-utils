@@ -97,7 +97,7 @@ def _load_registry(path: Path) -> dict:
         return {"version": REGISTRY_VERSION, "worktrees": []}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise CanonicalWorktreeRegistryError(f"cannot read canonical worktree registry {path}: {exc}") from exc
     if (
         not isinstance(payload, dict)
@@ -107,6 +107,16 @@ def _load_registry(path: Path) -> dict:
     ):
         raise CanonicalWorktreeRegistryError(f"canonical worktree registry {path} has an invalid schema")
     return payload
+
+
+def session_entries() -> list[dict]:
+    """Read session metadata, including entries whose worktrees are currently unavailable."""
+    return _load_registry(get_canonical_worktree_registry_path())["worktrees"]
+
+
+def registered_session_names() -> set[str]:
+    """Read canonical session names, including entries whose worktree is currently unavailable."""
+    return {name for entry in session_entries() if isinstance(name := entry.get("session_name"), str) and name}
 
 
 def prune_missing_worktrees(payload: dict) -> int:
@@ -189,19 +199,30 @@ def register_canonical_worktree(path: Path, *, engine: str, session_name: str) -
         raise CanonicalWorktreeRegistryError(f"cannot lock canonical worktree registry {registry_path}: {exc}") from exc
 
 
-def registered_canonical_worktrees() -> tuple[set[Path], Path]:
+_READ_LOCK_TIMEOUT_SECONDS = 5.0
+
+
+def _read_lock_flags() -> portalocker.LockFlags:
+    if os.name == "posix":
+        return portalocker.LOCK_SH | portalocker.LOCK_NB
+    return portalocker.LOCK_EX | portalocker.LOCK_NB
+
+
+def registered_canonical_worktrees(*, timeout: float = _READ_LOCK_TIMEOUT_SECONDS) -> tuple[set[Path], Path]:
     """Return registered paths, refusing an absent, malformed, or locked registry.
 
     Deletion guards use this fail-closed reader.  A missing registry is not
     equivalent to an empty registry: it means the guard cannot prove a target
-    is safe to remove.
+    is safe to remove.  Readers take a shared lock on POSIX (and wait briefly
+    behind an active writer everywhere) so concurrent reads do not contend with
+    each other.
     """
     registry_path = get_canonical_worktree_registry_path()
     if not registry_path.is_file():
         raise CanonicalWorktreeRegistryError(f"canonical worktree registry is missing: {registry_path}")
     lock_path = registry_path.with_suffix(f"{registry_path.suffix}.lock")
     try:
-        with portalocker.Lock(str(lock_path), mode="a", timeout=0):
+        with portalocker.Lock(str(lock_path), mode="a", flags=_read_lock_flags(), timeout=timeout):
             payload = _load_registry(registry_path)
     except (OSError, portalocker.exceptions.LockException) as exc:
         raise CanonicalWorktreeRegistryError(f"cannot lock canonical worktree registry {registry_path}: {exc}") from exc
@@ -256,7 +277,7 @@ def move_canonical_worktree(old_path: Path, new_path: Path, old_name: str, new_n
         raise CanonicalWorktreeRegistryError(f"cannot lock canonical worktree registry {registry_path}: {exc}") from exc
 
 
-def unregister_canonical_worktree(path: Path, *, dry_run: bool) -> int:
+def unregister_canonical_worktree(path: Path, *, dry_run: bool, expected: dict | None = None) -> int:
     """Drop every entry for ``path``, returning how many matched; an absent registry has none.
 
     For a session home retired by ``ai retire-session``, after its checkout is removed.
@@ -272,6 +293,10 @@ def unregister_canonical_worktree(path: Path, *, dry_run: bool) -> int:
     try:
         with portalocker.Lock(str(lock_path), mode="a", timeout=10):
             payload = _load_registry(registry_path)
+            if expected is not None:
+                matched = [entry for entry in payload["worktrees"] if entry["path"] == target]
+                if matched != [expected]:
+                    raise CanonicalWorktreeRegistryError("the canonical worktree record changed; retry pruning")
             kept = [entry for entry in payload["worktrees"] if entry["path"] != target]
             removed = len(payload["worktrees"]) - len(kept)
             if removed:

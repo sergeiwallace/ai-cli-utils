@@ -1,0 +1,1 @@
+- Generated iTerm2 Dynamic Profiles now set `Option Key Sends` and `Right Option Key Sends` to `2` (`Esc+`) so Option+arrow word-skip works automatically without manual profile configuration.

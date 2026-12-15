@@ -10,6 +10,7 @@ nothing written; the dead arm anchors, removes and records.
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import subprocess
@@ -23,6 +24,7 @@ from unittest.mock import patch
 import psutil
 import pytest
 from conftest import run_cli, snapshot_tree
+from process_ownership import reap, spawn_owned
 
 from ai_cli import session_registry
 from ai_cli.canonical_worktrees import get_canonical_worktree_registry_path, register_canonical_worktree
@@ -168,6 +170,14 @@ def test_given_its_tmux_session_still_exists_when_retiring_then_it_is_refused(sl
     assert f"tmux session c-r-{NAME} still hosts {NAME}" in err
 
 
+def test_given_session_migrate_tmux_names_patched_when_retiring_then_dynamic_lookup_is_used(slot, monkeypatch):
+    import ai_cli.session_migrate as session_migrate
+
+    monkeypatch.setattr(session_migrate, "_tmux_names", lambda: [f"c-r-{NAME}"])
+    err = _refused(slot, "-n", tmux=[])
+    assert f"tmux session c-r-{NAME} still hosts {NAME}" in err
+
+
 def test_given_a_fresh_heartbeat_when_retiring_then_it_is_refused(slot):
     assert write_heartbeat(slot["state"], f"c-{NAME}", "gen1")
     err = _refused(slot, "-y")
@@ -259,6 +269,59 @@ def squashed(slot):
     return slot
 
 
+@pytest.fixture
+def reverted(slot):
+    """A branch with unique commits that restore the original README."""
+    wt = slot["wt"]
+    _commit(wt, {"README.md": "hi\nsecond line\n"}, "edit readme")
+    _commit(wt, {"README.md": "hi\n"}, "restore readme")
+    return slot
+
+
+def test_given_no_net_added_lines_and_matching_touched_paths_when_retiring_then_preview_succeeds(reverted):
+    repo, wt = reverted["repo"], reverted["wt"]
+    _land_on_main(repo, {"other.md": "main only\n"}, "unrelated change")
+    before = _everything(reverted)
+
+    code, out, err = _retire(repo, "-n")
+
+    assert code == 0, out + err
+    assert f"{NAME}: would retire {wt}" in out
+    assert f"anchor: {ANCHORS}/{BRANCH} -> {_ref(wt, 'HEAD')} (write)" in out
+    assert _everything(reverted) == before
+
+
+def test_given_no_net_added_lines_and_a_different_touched_blob_when_retiring_then_it_is_refused(reverted):
+    _land_on_main(reverted["repo"], {"README.md": "different on main\n"}, "change readme")
+
+    err = _refused(reverted, "-n")
+
+    assert "it adds no line, so no content proves it landed on refs/remotes/origin/main" in err
+
+
+def test_given_only_line_deletions_landed_on_main_when_retiring_then_preview_succeeds(slot):
+    repo, wt = slot["repo"], slot["wt"]
+    _commit(wt, {"README.md": ""}, "clear readme")
+    _land_on_main(repo, {"README.md": ""}, "land readme deletion")
+
+    code, out, err = _retire(repo, "-n")
+
+    assert code == 0, out + err
+    assert f"{NAME}: would retire {wt}" in out
+
+
+def test_given_matching_touched_paths_and_local_changes_when_retiring_then_each_local_file_blocks(reverted):
+    wt = reverted["wt"]
+    (wt / "README.md").write_text("uncommitted edit\n")
+    (wt / "notes.txt").write_text("untracked notes\n")
+
+    err = _refused(reverted, "-n")
+
+    assert "uncommitted: README.md" in err
+    assert "untracked: notes.txt" in err
+    assert "it adds no line" not in err
+
+
 def test_given_a_squash_merged_branch_when_retired_then_it_is_removed_and_its_original_tip_anchored(squashed):
     repo, wt = squashed["repo"], squashed["wt"]
     tip = _ref(repo, f"refs/heads/{BRANCH}")
@@ -323,6 +386,29 @@ def test_given_a_binary_file_main_never_carried_when_retiring_then_it_is_refused
     _git("commit", "-qm", "add logo", cwd=squashed["wt"])
     err = _refused(squashed, "-y")
     assert "logo.bin adds `(binary content)`" in err
+
+
+def test_given_no_yes_flag_and_a_closed_stdin_when_retiring_then_it_exits_non_zero_and_keeps_the_slot(slot):
+    with patch("sys.stdin", io.StringIO("")):
+        code, out, err = _retire(slot["repo"])
+    assert code == 1, out + err
+    assert "no answer (stdin is closed), so no" in err
+    assert slot["wt"].exists()
+    assert not (slot["state"] / "session-retirements.jsonl").exists()
+
+
+def test_given_a_landed_text_file_with_a_byte_no_codec_decodes_when_retired_then_it_is_removed(slot):
+    content = b"plain line\n\x81 legacy byte\n"
+    for checkout in (slot["wt"], slot["repo"]):
+        (checkout / "legacy.txt").write_bytes(content)
+        _git("add", "-A", cwd=checkout)
+        _git("commit", "-qm", "add legacy text", cwd=checkout)
+    _git("push", "-q", "origin", "main", cwd=slot["repo"])
+    _git("fetch", "-q", "origin", cwd=slot["repo"])
+
+    code, out, err = _retire(slot["repo"], "-y")
+    assert code == 0, out + err
+    assert not slot["wt"].exists()
 
 
 def test_given_a_retired_name_reissued_with_a_new_tip_when_retired_again_then_both_tips_are_anchored(slot):
@@ -432,6 +518,7 @@ def interrupted(slot, monkeypatch):
 
     Git locks the new checkout as ``initializing``, takes ``index.lock`` and writes the
     files before the index, so a kill leaves no index and each file empty or cut short.
+    The resident-process scan sees only the processes this test started.
     """
     admin = _admin_dir(slot["wt"])
     (admin / "index").unlink()
@@ -440,6 +527,9 @@ def interrupted(slot, monkeypatch):
     (slot["wt"] / ".gitignore").write_bytes(b"")
     (slot["wt"] / "README.md").write_bytes(b"h")
     monkeypatch.setattr("ai_cli.session_retire.DEAD_CHECKOUT_QUIET_SECONDS", 0)
+    monkeypatch.setattr(
+        "ai_cli.session_retire.psutil.process_iter", lambda: iter(psutil.Process().children(recursive=True))
+    )
     return {**slot, "admin": admin}
 
 
@@ -548,12 +638,11 @@ def test_given_a_head_not_contained_in_the_target_when_retiring_an_interrupted_h
 
 
 def test_given_a_live_process_working_in_an_interrupted_home_when_retiring_then_it_is_refused_naming_it(interrupted):
-    resident = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], cwd=interrupted["wt"])
+    resident = spawn_owned([sys.executable, "-c", "import time; time.sleep(120)"], cwd=interrupted["wt"])
     try:
         err = _refused(interrupted, "-y")
     finally:
-        resident.kill()
-        resident.wait()
+        reap(resident)
     assert f"process {resident.pid}" in err and "inside the checkout" in err
 
 

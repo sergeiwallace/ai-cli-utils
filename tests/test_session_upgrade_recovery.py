@@ -14,7 +14,7 @@ import pytest
 from conftest import TMUX_ISOLATION_PARENT
 from process_ownership import watch_tmux_directory
 
-from ai_cli import config, main
+from ai_cli import config, session_script
 from ai_cli import session_registry as registry
 
 pytestmark = [
@@ -111,7 +111,7 @@ fi
     monkeypatch.delenv("TMUX_PANE", raising=False)
     monkeypatch.setattr(config, "get_xdg_state_home", lambda: state)
     monkeypatch.setattr(registry, "registry_path", lambda: state / "iterm2-sessions.json")
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: shell)
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: shell)
     sockdir = Path(tempfile.mkdtemp(prefix="session-upgrade-", dir=TMUX_ISOLATION_PARENT))
     sock = str(sockdir / "tmux.sock")
 

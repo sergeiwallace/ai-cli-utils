@@ -3,22 +3,24 @@
 > GitHub Actions CI is **active** on this repository and its results are a real verification
 > signal. It is not billing-blocked.
 >
-> Last updated: 2026-12-02
+> Last updated: 2026-12-11
 
 ## Current state
 
-CI is three workflows, one per operating system. All three trigger on `push` to `main`, on
-`pull_request`, daily at 03:17 UTC (`schedule`), and manually via `workflow_dispatch`:
+CI is three workflows, one per operating system. All three trigger on `pull_request`, daily at
+03:17 UTC (`schedule`), and manually via `workflow_dispatch`. `ci.yml` and `ci-windows.yml` also
+run on every `push` to `main`; `ci-macos.yml` does not (see
+[macOS runs once on the merge path](#macos-runs-once-on-the-merge-path)):
 
 | Workflow | Jobs |
 |---|---|
-| `ci.yml` | `lint`, `plan`, `test (shard 1/1)`, `test` |
+| `ci.yml` | `lint`, `plan`, `test (shard 1/2)` and `(shard 2/2)`, `test` |
 | `ci-windows.yml` | `plan`, `test-windows (shard 1/12)` to `(shard 12/12)`, `test-windows` |
 | `ci-macos.yml` | `plan`, `test-macos (shard 1/2)` and `(shard 2/2)`, `test-macos` |
 
 A pull request runs only the test files its change can affect, on all three operating systems,
-and the shard counts shrink to fit the selection. Every push to `main`, the daily schedule and a
-manual dispatch run the full suite at the layout above. See
+and the shard counts shrink to fit the selection. A push to `main` (Linux and Windows), the daily
+schedule and a manual dispatch run the full suite at the layout above. See
 [Selective testing on pull requests](#selective-testing-on-pull-requests).
 
 Every job's first attempt runs on a GitHub-hosted standard runner. A later attempt can run on a
@@ -39,14 +41,16 @@ in [the selective-testing plan](../plans/ai-cli-bzehj-selective-testing.md).
 The plan has one of three modes:
 
 - `selected`: the shards run only the selected files, through the `pytest_select_plan` plugin.
-  The shard count follows the number of selected files, capped at the full layout. Windows also
-  weighs each selected file by its measured seconds in `config/test-durations-windows.json` and
+  The shard count follows the number of selected files, capped at the full layout. Each operating system
+  also weighs each selected file by its measured seconds in `config/test-durations-<os>.json` and
   plans enough shards for `seconds_per_shard` each, so a selection of slow files gets more shards
   than its file count gives. A file missing from the table weighs the table's mean. Refresh the
   table from a green full run's `junit-windows-*` artifacts with
   `python3 scripts/select_tests.py record-durations -o windows -x <junit.xml files>`, which also
   rewrites `config/test-durations-windows-tests.json`, the per-test seconds the shards balance by
-  (macOS: `-o macos` and the `junit-macos-*` artifacts).
+  (macOS: `-o macos` and the `junit-macos-*` artifacts; Linux: `-o linux` and the
+  `junit-linux-*` artifacts, into `config/test-durations-linux.json` and
+  `config/test-durations-linux-tests.json`).
 - `full`: the event is a push to `main`, the schedule or a dispatch. Every shard runs the whole
   suite. A pull request plan is never `full`.
 - `failed`: a changed path maps to no test and no table declares it, or a changed path reaches
@@ -113,7 +117,9 @@ beside the queue.
   `[[conftest_guards]]` row in `config/test-selection.toml` names the conftest units (the hook or
   autouse fixture, the classes and bindings it uses; both names of a renamed unit) and the tests
   that drive them. A change whose global reach runs only through declared units selects those
-  tests (`bounded-guard`, D-17). An undeclared hook, autouse fixture or import-time statement in
+  tests (`bounded-guard`, D-17). So does an edit to a declared conftest helper that the
+  conftest's import-time code calls, when every changed name reaching that code is declared in
+  the same row (D-20). An undeclared hook, autouse fixture or import-time statement in
   the same reach still fails closed, and a row naming a unit the conftest defines on neither side
   of the diff fails the plan.
 - The summary names the conftest unit and line that made the path global, or the construct the
@@ -131,8 +137,11 @@ An edit to `tests/conftest.py` itself is planned from the statements it touches 
 helper, a non-autouse fixture, a class or an assignment that calls nothing selects the tests that
 name it and the conftest units reaching it (`conftest-edit`), along with the tests that read the
 conftest file. A hook, an autouse fixture (or a fixture that gains or loses `autouse`), a helper
-an autouse fixture or hook reaches, an import, an assignment that calls something, and any other
-top-level statement fail closed as global. `exec` or `eval` in the conftest, or a nested
+an autouse fixture or hook reaches, an added or changed import, an assignment that calls something,
+and any other top-level statement fail closed as global. A top-level import the change deletes is
+planned as the names it bound, like a changed assignment, when every module it named is in the
+repository and still loads through the conftest's other top-level imports; otherwise it is global
+too (D-19). `exec` or `eval` in the conftest, or a nested
 `conftest.py` naming a reaching unit, fail closed as unknown impact. Adding or deleting the
 conftest still fails on the `root-conftest` row.
 
@@ -222,7 +231,16 @@ pull request's plan will fail closed, so the change has to be split or bounded.
 When that commit is `HEAD` and the tree is clean, it runs the
 changed test files every time and the rest of the selection within a 600-second budget,
 reporting anything it left to CI. A machine that serialises test runs sets
-`SELECT_TESTS_WRAPPER` to the command prefix that does it.
+`SELECT_TESTS_WRAPPER` to the command prefix that does it. Before each pytest run the hook checks
+host load: on Linux it reads pressure stall information against the `[local.load]` limits
+(`io_full_avg60 = 10` and `memory_full_avg60 = 5` by default), on by default and turned off with
+`check = false`. A machine with its own load check names it as `[local.load] admit_command`, a list of
+arguments, usually in the per-user file `~/.config/ai-cli-utils/test-selection.toml` (under
+`XDG_CONFIG_HOME` when set, `%APPDATA%` on Windows), which the hook reads on every run and which overrides
+the `[local]` and `[local.load]` keys it sets; `SELECT_TESTS_ADMIT` overrides the command. An exit in
+`hold_exit_codes` (`[2]` by default) is a hold; any other failure, or a run past `admit_timeout_seconds`
+(30 by default), prints a warning and leaves the pressure check to decide. On a hold `[local] on_hold` decides: `serial` (the default) runs that batch
+at `-n 0`, `defer` refuses the push.
 
 ## Hosted first, with a self-hosted fallback
 
@@ -289,8 +307,61 @@ variants.
 
 Each CI workflow has a `concurrency` group per pull request with `cancel-in-progress` for
 `pull_request` events, so a newer push to a pull request cancels that pull request's older run of
-the same workflow. A push to `main` or a manual dispatch gets a group of its own, keyed by its run
+the same workflow. A push to `main`, a scheduled run or a manual dispatch gets a group of its own, keyed by its run
 id, so it never cancels or waits on another run.
+
+## macOS runs once on the merge path
+
+Since 2026-12-08 `ci-macos.yml` has no `push` trigger. A change reaches `main` only through the
+merge queue, which runs `test-macos` on the candidate (`main`, the pull requests queued ahead and
+this one) before it squashes it, so the push run repeated macOS on a tree the queue had just
+tested. The pull request's own run stays, because the ruleset requires `test-macos` on its head,
+and so does the queue candidate's. The full macOS suite on `main` is the nightly run, and
+`miss-report` there plans everything since the last green nightly run.
+
+Measured on 2026-12-08 with read-only Actions API calls (126 `CI (macOS)` runs created from
+12-07 17:00Z to 12-08 17:20Z, every job of every attempt):
+
+| Run kind | Runs | macOS job-minutes | Share | Wait for a runner, p90 |
+|---|---|---|---|---|
+| Pull request head | 67 | 2,002 | 44% | 40 min |
+| Merge-queue candidate | 32 | 732 | 16% | 59 min |
+| Push to `main` (full suite, 5 shards) | 26 | 1,698 | 38% | 97 min |
+| Nightly | 1 | 68 | 2% | 11 min |
+
+The wait over all 338 macOS shard jobs had a median of 12 minutes, a p90 of 65 and a maximum of
+151. The limit that binds is the 5-job macOS cap, not the account's total: every 15 minutes from
+12:00Z to 17:15Z this repository held 5 running macOS jobs with 10 to 27 more queued, including at
+14:45Z, when it held 5 running jobs in all. GitHub's
+[job concurrency limits](https://docs.github.com/en/actions/reference/limits#job-concurrency-limits-for-github-hosted-runners)
+give every standard plan below Enterprise 5 concurrent macOS jobs, against 20 to 60 in total.
+Capping Linux or Windows shards would therefore not start a macOS shard any sooner.
+
+Dropping the push run removes the largest single share, 38% of macOS job-minutes. Two other
+levers were measured and not built. Letting only one `main` run in progress, with the newest
+waiting, would have skipped 4 of the 26 `main` runs (16% of their minutes). Dropping `test-macos`
+from the queue rules saves nothing, because the ruleset still needs the check on the pull
+request's head.
+
+What this gives up: no platform loses coverage before a merge. After a merge, the full macOS suite
+runs nightly rather than once per landed change. A macOS-only failure in a test the selection did
+not pick is found by the next nightly run, up to a day later, and its `miss-report` names a range
+of commits rather than one. Linux and Windows still run the full suite on every push, and the
+selection rules are the same on every operating system, so a selection miss that is not specific
+to macOS still shows on the push run.
+
+Measured after, with the same calls over the 204 `CI (macOS)` runs created from 12-08 20:05Z, when
+the change merged, to 12-10 00:02Z:
+
+| Run kind | macOS shard jobs | Wait, median | Wait, p90 | Before, p90 |
+|---|---|---|---|---|
+| Pull request head | 187 | 1 min | 31 min | 40 min |
+| Merge-queue candidate | 267 | 2 min | 20 min | 59 min |
+| Nightly | 5 | 32 min | 46 min | 11 min |
+
+Both merge-path waits are under their before values. The longest single wait was 138 minutes, for
+one merge-queue shard; the p90 shows it was not typical. Re-measure with the same calls if merges
+stall on `test-macos` again.
 
 ## Keeping hosted demand down
 
@@ -481,8 +552,8 @@ request from the queue and checks the candidates behind it again without it.
 
 - A new push takes the pull request out of the queue; it is admitted again once its own checks are
   green on the new head.
-- `do-not-merge` keeps a pull request out of the queue. It is the only opt-out; a draft also stays
-  out until it is marked ready.
+- A draft stays out of the queue until it is marked ready. It is the only opt-out: a pull request
+  that waits on something is a draft whose description opens with what it waits for.
 - `merge-priority` moves a pull request to the front, for a fix to a red `main`.
 - A red candidate drops its pull request from the queue and the rest carry on. Fix it and push.
 - A pull request from a fork is never admitted, because its code would run with this repository's
@@ -512,7 +583,7 @@ waits for a fix whatever the state of the queue.
 3. Unpause the queue with `mergify queue unpause -r <owner>/<repo>`. It carries on with the pull
    requests still queued, testing each on top of the new `main`.
 
-Pause the queue rather than labelling every queued pull request `do-not-merge`: a pause keeps the
+Pause the queue rather than turning every queued pull request back into a draft: a pause keeps the
 queue's order, and lifting it cannot re-admit a pull request someone held on purpose.
 
 ## `test-windows` survives an MSYS2 download outage
@@ -637,6 +708,28 @@ timeout. After that fix a full run's tests take about 46 minutes in all, so the 
 full macOS run into up to four shards (`[shards.macos]` in
 `config/test-selection.toml`): two shards left the longest at 31 minutes on 2026-12-06, past
 half the cap.
+
+## A stuck or crashed test shard
+
+Every test shard's pytest step loads `pytest_session_deadline` with `config/ci-session-deadlines.toml`. The table
+holds one deadline per lane, in seconds from the start of the session, and a grace:
+
+| Lane | Deadline | Job cap |
+|---|---|---|
+| Linux | 90 min | none set, so GitHub's 360 min |
+| macOS | 35 min | 45 min |
+| Windows | 30 min | 40 min |
+
+At the deadline each xdist worker writes the test it is running, or the last one it ran, and every thread's stack. The
+controller then writes its own stacks and interrupts pytest as a Ctrl-C would, so the shard still prints its summary
+and writes `junit.xml`. A run that has not ended a minute later exits with status 2 after a second dump. A shard that
+fails this way shows `session deadline of N s reached` in its log; the stacks under it say where each process was.
+
+A worker that dies is named at once, as `[gw2] crashed while running <test id>`, under xdist's own
+`[gw2] node down` line. A pytest-timeout kill inside a worker is one such death. Its `Timeout` banner and thread stacks
+appear just above that line, written to the worker's stderr because a worker's stdout is discarded. `tests/test_ci_session_deadline_contract.py` keeps each lane's deadline, its grace and five
+minutes of setup inside the job's `timeout-minutes`. Raise a job's cap and its deadline together. The measured stall
+that led to this is in `docs/bugs/ci-shard-stall-leaves-no-evidence.md`.
 
 ## bash 3.2 on Linux
 

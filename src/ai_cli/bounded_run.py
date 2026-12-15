@@ -4,8 +4,9 @@
 is usually waiting on a child of its own (the shell that runs a remote's upload-pack, ssh, a
 credential helper), and that child keeps running after the call has returned. :func:`run`
 kills the command's whole tree instead: on a timeout it lists every descendant while the
-command is still alive to anchor the tree, then kills them all. psutil reads the tree the same
-way on Linux, macOS and Windows.
+command is still alive to anchor the tree, then ends them all: off Windows with SIGTERM first,
+so git can delete the ref locks it holds, and SIGKILL for anything still running after a short
+wait. psutil reads the tree the same way on Linux, macOS and Windows.
 
 The command stays in the caller's process group and session, so a terminal prompt (an ssh key
 passphrase) and a Ctrl+C reach it exactly as they reach a ``subprocess.run`` call.
@@ -21,16 +22,26 @@ from pathlib import Path
 
 import psutil
 
+_TERMINATE_WAIT_SECONDS = 2.0
 _KILL_WAIT_SECONDS = 5.0
 
 
 def kill_tree(process: subprocess.Popen) -> None:
-    """Kill ``process`` and every descendant it still has, then wait for them to end."""
+    """End ``process`` and every descendant it still has, then wait for them to end.
+
+    Off Windows the tree is first asked to stop with SIGTERM, which git answers by deleting
+    the ``*.lock`` files it holds. Whatever is still running after a short wait is killed.
+    """
     try:
         root = psutil.Process(process.pid)
         tree = [root, *root.children(recursive=True)]
     except psutil.Error:
         tree = []
+    if sys.platform != "win32":
+        for member in tree:
+            with contextlib.suppress(psutil.Error):
+                member.terminate()
+        _gone, tree = psutil.wait_procs(tree, timeout=_TERMINATE_WAIT_SECONDS)
     for member in tree:
         with contextlib.suppress(psutil.Error):
             member.kill()

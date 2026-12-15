@@ -31,6 +31,7 @@ from name_fleet import (
     publish_list,
     shipped_budget_defaults,
 )
+from process_ownership import spawn_owned
 
 from ai_cli import name_dolt, retry
 from ai_cli import name_registry as reg
@@ -744,7 +745,7 @@ def test_given_two_processes_on_one_host_when_both_write_then_the_host_lock_seri
     fleet.registry.snapshot()
     with portalocker.Lock(str(lock_file), mode="a", timeout=5):
         children = [
-            subprocess.Popen([sys.executable, "-c", _WRITER_CHILD, name], env=env, stdout=subprocess.PIPE, text=True)
+            spawn_owned([sys.executable, "-c", _WRITER_CHILD, name], env=env, stdout=subprocess.PIPE, text=True)
             for name in ("cleo", "dora")
         ]
         time.sleep(2.0)

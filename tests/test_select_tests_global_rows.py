@@ -101,6 +101,10 @@ def ready():
 
 def speak():
     return "hi"
+
+
+if __name__ == "__main__":
+    print(speak())
 """
 
 DEEP = """\
@@ -364,6 +368,30 @@ def test_given_a_module_level_statement_change_in_a_module_the_conftest_imports_
     assert f"module-level statement changed at line {line}" in data["global_impact"][0]["detail"]
 
 
+def test_given_an_edit_under_the_main_guard_of_a_module_the_conftest_imports_when_planned_then_it_selects_its_importers(
+    repo: Path,
+):
+    commit(repo, edit("src/myapp/engine.py", "    print(speak())\n", "    print(ready())\n"))
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["global_impact"] == []
+    assert "tests/test_engine.py" in selected(data)
+
+
+def test_given_a_main_guard_that_gains_an_else_branch_in_a_module_the_conftest_imports_when_planned_then_it_fails_closed(
+    repo: Path,
+):
+    commit(repo, edit("src/myapp/engine.py", "    print(speak())\n", "    print(speak())\nelse:\n    SETTING = 2\n"))
+
+    code, data, result = plan(repo)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [item["changed_path"] for item in data["global_impact"]] == ["src/myapp/engine.py"]
+
+
 def test_given_a_module_level_statement_change_in_a_module_imported_only_inside_a_helper_when_planned_then_it_selects(
     repo: Path,
 ):
@@ -407,7 +435,7 @@ def shipped_repo(root: Path) -> Path:
             f"config/test-durations-{os_name}.json": (REPO / "config" / f"test-durations-{os_name}.json").read_text(
                 encoding="utf-8"
             )
-            for os_name in ("macos", "windows")
+            for os_name in ("linux", "macos", "windows")
         },
         "pytest_select_plan.py": FILES["pytest_select_plan.py"],
         "pytest_memory_guard.py": FILES["pytest_memory_guard.py"],

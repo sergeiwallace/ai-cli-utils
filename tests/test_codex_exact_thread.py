@@ -84,6 +84,7 @@ def dispatch(collision, *, first_run, prompted, shell_name="bash", launches=1):
     helpers = ""
     if "# BEGIN CODEX THREAD" in script:
         helpers = script.split("# BEGIN CODEX THREAD", 1)[1].split("# END CODEX THREAD", 1)[0]
+    helpers = script.split("# BEGIN LAUNCH LOG child-stderr", 1)[1].split("# END LAUNCH LOG", 1)[0] + helpers
     body = script.split('      if [[ -f "$prompt_file" ]]; then\n        resume_msg=', 1)[1]
     body = (
         'if [[ -f "$prompt_file" ]]; then\n        resume_msg='
@@ -540,6 +541,7 @@ def test_given_new_slot_when_dispatched_then_one_stable_hook_and_child_identity_
         'hooks.SessionStart=[{hooks=[{type="command",command="ai internal codex-session-confirm"}]}]',
         "-c",
         "check_for_update_on_startup=false",
+        "--dangerously-bypass-approvals-and-sandbox",
     ]
     env = json.loads((state / "environment.json").read_text())
     assert env["AI_CLI_CODEX_SLOT_RECORD"] == str(record.resolve())

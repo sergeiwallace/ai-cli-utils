@@ -1,0 +1,1 @@
+- Add `ai set-restart` for per-session restart overrides and `ai explain-restart` for read-only restart settings and decision history.

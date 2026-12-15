@@ -5,14 +5,22 @@ import shlex
 import shutil
 import subprocess
 import sys
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import fake_agent_wake
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import stub_identity, titled
 
 from ai_cli import main, retry
+from ai_cli.session_launch import agy_once as launch_agy_once
+from ai_cli.session_launch import engine_command as launch_engine_command
+from ai_cli.session_launch import identity as launch_identity
+from ai_cli.session_launch import launch as session_launch
+from ai_cli.session_launch import remote as launch_remote
+from ai_cli.session_launch import terminal as launch_terminal
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -30,14 +38,22 @@ def launch(tmp_path, monkeypatch):
             return getattr(sys, name)
 
     # Model a tmux-capable host even when the test runner is on Windows.
-    monkeypatch.setattr(main, "sys", LaunchSys())
+    launch_sys = LaunchSys()
+    for module in (
+        main,
+        launch_terminal,
+        launch_engine_command,
+        launch_remote,
+        launch_agy_once,
+        launch_identity,
+        session_launch,
+    ):
+        monkeypatch.setattr(module, "sys", launch_sys)
     # Privilege detection must match the modeled host, not the runner's OS APIs.
-    monkeypatch.setattr(main, "_is_root", lambda: False)
+    monkeypatch.setattr(launch_engine_command, "_is_root", lambda: False)
     which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name: "tmux" if name == "tmux" else which(name))
-    script = tmp_path / "watcher tools" / "wake_sidecar_cli.py"
-    script.parent.mkdir()
-    script.write_text("", encoding="utf-8")
+    agent_wake = fake_agent_wake.install(tmp_path / "watcher tools", "")
     state = SimpleNamespace(
         mode="session",
         enabled=True,
@@ -45,7 +61,7 @@ def launch(tmp_path, monkeypatch):
         failure=None,
         calls=[],
         execs=[],
-        script=script,
+        agent_wake=agent_wake,
         generation="",
         active_window="main",
         renames=[],
@@ -56,14 +72,13 @@ def launch(tmp_path, monkeypatch):
         stdout = ""
         stderr = ""
         code = 0
-        if argv[:2] == [sys.executable, str(script)]:
+        if argv[:2] == [str(agent_wake), "service"]:
             assert argv[2:] == ["show", "--json"]
             if isinstance(state.failure, Exception):
                 raise state.failure
             code = 1 if state.failure == "exit" else 0
-            stdout = (
-                "invalid" if state.failure == "json" else json.dumps({"enabled": state.enabled, "mode": state.mode})
-            )
+            answer = {**fake_agent_wake.shape("show-session"), "enabled": state.enabled, "mode": state.mode}
+            stdout = "invalid" if state.failure == "json" else json.dumps(answer, sort_keys=True)
         elif argv[0] == "tmux":
             if argv[1] == "-V":
                 stdout = "tmux 3.7c"
@@ -112,9 +127,12 @@ def launch(tmp_path, monkeypatch):
             patch("ai_cli.main.subprocess.run", side_effect=fake_run),
             patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
             stub_identity("c", TITLE),
-            patch("ai_cli.main._pty_handoff", return_value=main._exec_handoff),
-            patch("ai_cli.main._session_shell_or_exit", return_value="sh"),
-            patch("ai_cli.main._wake_sidecar_script", return_value=state.script),
+            patch("ai_cli.session_launch.terminal._pty_handoff", return_value=launch_terminal._exec_handoff),
+            patch("ai_cli.session_launch.terminal._session_shell_or_exit", return_value="sh"),
+            patch(
+                "ai_cli.session_launch.terminal._agent_wake",
+                return_value=None if state.agent_wake is None else str(state.agent_wake),
+            ),
             patch("ai_cli.config.validate_registry_completeness", return_value=True),
             patch("ai_cli.config.get_current_project_name", return_value="myproject"),
             patch("ai_cli.session.cleanup_stale_sessions"),
@@ -127,10 +145,10 @@ def launch(tmp_path, monkeypatch):
         ):
             if options.get("detached"):
                 # A detached launch returns once its session exists; it never exits.
-                main._do_session_launch(**options)
+                session_launch._do_session_launch(**options)
             else:
                 with pytest.raises(SystemExit) as exited:
-                    main._do_session_launch(**options)
+                    session_launch._do_session_launch(**options)
                 assert exited.value.code == 0
         return [argv for argv, _ in state.calls if argv[:2] == ["tmux", "new-window"]]
 
@@ -148,7 +166,14 @@ def test_given_session_mode_when_launching_then_one_detached_watcher_targets_slu
     shows = [(argv, kw) for argv, kw in launch.calls if "show" in argv]
     assert len(shows) == 1
     assert shows[0][1]["timeout"] == retry.shipped_table()["wake_sidecar"]["timeout_seconds"]
-    assert shows[0][0][:2] == [sys.executable, str(launch.script)]
+    assert shows[0][0] == [str(launch.agent_wake), "service", "show", "--json"]
+    assert shlex.split(windows[0][-1].removeprefix("while :; do ").split("; sleep 2")[0]) == [
+        str(launch.agent_wake),
+        "service",
+        "watch",
+        "--session",
+        "myproject-tst-ada",
+    ]
 
 
 @pytest.mark.parametrize(("mode", "enabled"), [("machine", True), ("session", False), ("invalid", True)])
@@ -191,7 +216,18 @@ def test_given_windows_when_launching_then_no_watcher_query(launch):
         def __getattr__(self, name):
             return getattr(sys, name)
 
-    with patch.object(main, "sys", WindowsSys()):
+    windows_sys = WindowsSys()
+    with ExitStack() as stack:
+        for module in (
+            main,
+            launch_terminal,
+            launch_engine_command,
+            launch_remote,
+            launch_agy_once,
+            launch_identity,
+            session_launch,
+        ):
+            stack.enter_context(patch.object(module, "sys", windows_sys))
         assert launch.invoke() == []
     assert not any("show" in argv for argv, _ in launch.calls)
 
@@ -228,7 +264,7 @@ def test_given_no_session_watcher_when_once_launching_then_preserves_attached_cr
 
 @pytest.mark.parametrize(("mode", "enabled"), [("session", True), ("both", True), ("session", False)])
 def test_given_local_mode_without_implementation_when_launching_then_skips_watcher(launch, mode, enabled):
-    launch.script = None
+    launch.agent_wake = None
     assert launch.invoke(config={"sidecar": {"mode": mode, "enabled": enabled}}) == []
     assert not any("show" in argv for argv, _ in launch.calls)
 
@@ -238,12 +274,12 @@ def test_given_local_mode_without_implementation_when_launching_then_skips_watch
 def test_given_watcher_exit_when_window_loop_runs_then_restarts_within_two_seconds(launch, tmp_path, exit_code):
     """Execute the exact window loop; fake sleep records delays and bounds retries."""
     starts = tmp_path / "starts"
-    launch.script.write_text(
+    fake_agent_wake.install(
+        launch.agent_wake.parent,
         "import pathlib, sys\n"
         f"with pathlib.Path({str(starts)!r}).open('a') as log:\n"
         "    log.write(repr(sys.argv[1:]) + '\\n')\n"
         f"sys.exit({exit_code})\n",
-        encoding="utf-8",
     )
     loop = launch.invoke()[0][-1]
     pauses = tmp_path / "pauses"
@@ -255,7 +291,7 @@ def test_given_watcher_exit_when_window_loop_runs_then_restarts_within_two_secon
     )
     completed = subprocess.run(["sh", "-c", clock + loop], capture_output=True, text=True, timeout=5, check=False)
     assert completed.returncode == 0, completed.stderr
-    assert starts.read_text().splitlines() == ["['watch', '--session', 'myproject-tst-ada']"] * 3
+    assert starts.read_text().splitlines() == ["['service', 'watch', '--session', 'myproject-tst-ada']"] * 3
     assert [float(value) for value in pauses.read_text().splitlines()] == [2, 2, 2]
 
 
@@ -274,18 +310,16 @@ print(json.dumps({"enabled": True, "mode": "session"}))
 def test_given_a_show_lookup_that_times_out_once_when_resolving_the_watcher_then_it_is_retried_and_found(
     tmp_path, monkeypatch
 ):
-    script = tmp_path / "hub" / "scripts" / "wake_sidecar_cli.py"
-    script.parent.mkdir(parents=True)
-    script.write_text(_SHOW_HANGS_ONCE, encoding="utf-8")
+    agent_wake = fake_agent_wake.install(tmp_path / "hub", _SHOW_HANGS_ONCE)
     config = tmp_path / "user-config" / "ai-cli-utils" / "config.toml"
     config.parent.mkdir(parents=True)
     config.write_text("[retry.wake_sidecar]\ntimeout_seconds = 1\nmax_timeout_seconds = 5\ndelay_seconds = 0\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "user-config"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "user-config"))
 
-    with patch("ai_cli.main._wake_sidecar_script", return_value=script):
-        loop = main._session_wake_watch_loop({}, "myproject-tst-ada")
+    with patch("ai_cli.session_launch.terminal._agent_wake", return_value=str(agent_wake)):
+        loop = launch_terminal._session_wake_watch_loop({}, "myproject-tst-ada")
 
-    assert (script.parent / "show-calls").read_text() == "2"
+    assert (agent_wake.parent / "show-calls").read_text() == "2"
     assert loop is not None
     assert "watch --session myproject-tst-ada" in loop

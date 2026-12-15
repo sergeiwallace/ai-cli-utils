@@ -159,6 +159,7 @@ class Adapter:
 
     def __init__(self, home: Path | None = None) -> None:
         self.home = home if home is not None else Path.home()
+        self.write_index = True
         self._read: dict[Path, tuple[tuple[int, int, int, int], Record]] = {}
         self._index: dict[str, dict] | None = None
         self._index_dirty = False
@@ -184,6 +185,8 @@ class Adapter:
 
         The index only saves work, so a write that fails leaves the next run a full scan, not an error.
         """
+        if not self.write_index:
+            return
         if listed is not None:
             self._load_index()
         if self._index is None:
@@ -375,6 +378,23 @@ class ClaudeCode(Adapter):
 
     def store_root(self) -> Path:
         return self.home / ".claude" / "projects"
+
+    def project_transcript_state(self, worktree: Path) -> str:
+        """Check a known Claude project without opening logs or scanning the store."""
+        if self._root_problem():
+            return UNKNOWN
+        project = cc_project_dir(worktree, self.home / ".claude")
+        try:
+            for index, path in enumerate(project.iterdir()):
+                if index >= 64:
+                    return UNKNOWN
+                if path.suffix == ".jsonl" and path.is_file():
+                    return PRESENT
+        except FileNotFoundError:
+            return ABSENT
+        except OSError:
+            return UNKNOWN
+        return ABSENT
 
     def _record(self, path: Path) -> Record:
         return self._read_once(path, lambda: self._read_record(path))
@@ -740,22 +760,32 @@ class Antigravity(Adapter):
                     continue
         return out
 
-    def _read_db_rows(self) -> list[tuple[str, list[str], str | None]]:
+    def _read_db_rows(self, *, include_modified: bool = False) -> list[tuple[str, list[str], str | None, float | None]]:
         db = self.summary_db()
         if not db.is_file():
             return []
         try:
-            conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=2.0)
+            conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=2.0)
             try:
+                columns = (
+                    {row[1] for row in conn.execute("PRAGMA table_info(conversation_summaries)")}
+                    if include_modified
+                    else set()
+                )
+                modified = (
+                    "(julianday(last_modified_time) - julianday('1970-01-01')) * 86400"
+                    if "last_modified_time" in columns
+                    else "NULL"
+                )
                 rows = conn.execute(
-                    "SELECT conversation_id, workspace_uris, title FROM conversation_summaries"
+                    f"SELECT conversation_id, workspace_uris, title, {modified} FROM conversation_summaries"
                 ).fetchall()
             finally:
                 conn.close()
         except (sqlite3.Error, OSError) as exc:
             raise OSError(f"Antigravity summary database {db} is unavailable: {exc}") from exc
-        parsed: list[tuple[str, list[str], str | None]] = []
-        for conv_id, raw_uris, title in rows:
+        parsed: list[tuple[str, list[str], str | None, float | None]] = []
+        for conv_id, raw_uris, title, last_modified in rows:
             if not isinstance(conv_id, str):
                 continue
             try:
@@ -773,8 +803,34 @@ class Antigravity(Adapter):
                         path = _file_uri_to_path(uri)
                         if path:
                             paths.append(path)
-            parsed.append((norm_id, paths, title if isinstance(title, str) and title else None))
+            parsed.append((norm_id, paths, title if isinstance(title, str) and title else None, last_modified))
         return parsed
+
+    def _conversation_data(self, conversation_id: str) -> Path | None:
+        database = self.conversations_dir() / f"{conversation_id}.db"
+        if database.is_file():
+            return database
+        brain = self.store_root() / "brain" / conversation_id
+        return brain if brain.is_dir() else None
+
+    def newest_named_conversation(
+        self, worktree: Path, names: set[str], *, owned: dict[str, str], current: str | None
+    ) -> str | None:
+        """Return an exact title/workspace match newer than the current binding, if any."""
+        candidates: list[tuple[float, bool, str]] = []
+        current = current.lower() if current else None
+        for cid, paths, title, modified in self._read_db_rows(include_modified=True):
+            if cid in owned or (cid != current and title not in names):
+                continue
+            if not any(Path(path).resolve() == worktree for path in paths):
+                continue
+            data = self._conversation_data(cid)
+            if data is None:
+                continue
+            epoch = modified if modified is not None else data.stat().st_mtime
+            candidates.append((epoch, cid == current, cid))
+        chosen = max(candidates)[2] if candidates else None
+        return chosen if chosen != current else None
 
     def _root_problem(self) -> str | None:
         problem = super()._root_problem()
@@ -791,7 +847,7 @@ class Antigravity(Adapter):
         records: list[Record] = []
         seen: set[tuple[str, str]] = set()
         db_path = self.summary_db()
-        for conv_id, paths, title in self._read_db_rows():
+        for conv_id, paths, title, _ in self._read_db_rows():
             if not paths:
                 records.append(Record(self.client, db_path, None, conv_id, title))
                 continue
@@ -839,7 +895,7 @@ class Antigravity(Adapter):
             db_rows = self._read_db_rows()
             matching_db = [row for row in db_rows if row[0] == norm_id]
             if matching_db:
-                for _, paths, _ in matching_db:
+                for _, paths, _, _ in matching_db:
                     for path in paths:
                         try:
                             if Path(path).resolve() == resolved:
@@ -848,14 +904,13 @@ class Antigravity(Adapter):
                             continue
                 return Probe(UNKNOWN, "recorded Antigravity conversation working directory cannot be corroborated")
             cache = self._read_cache()
-            conv_file = self.conversations_dir() / f"{norm_id}.db"
-            brain_dir = self.store_root() / "brain" / norm_id
+            data = self._conversation_data(norm_id)
             for cwd, cached_id in cache.items():
                 if cached_id != norm_id:
                     continue
                 try:
-                    if Path(cwd).resolve() == resolved and (conv_file.is_file() or brain_dir.is_dir()):
-                        return Probe(PRESENT, str(conv_file if conv_file.is_file() else brain_dir))
+                    if Path(cwd).resolve() == resolved and data is not None:
+                        return Probe(PRESENT, str(data))
                 except OSError:
                     continue
             return Probe(UNKNOWN, "recorded Antigravity conversation has missing or uncorroborated state")

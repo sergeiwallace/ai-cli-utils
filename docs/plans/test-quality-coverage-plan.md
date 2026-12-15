@@ -697,7 +697,7 @@ Flat function names like `test_build_session_name_no_name_when_no_sessions_then_
 Update all docs affected by the test suite changes.
 
 **Deliverables:**
-- `docs/roadmap/master-roadmap.md`: mark this task complete
+- `docs/roadmap/archive/master-roadmap.DO-NOT-EDIT.md`: historical roadmap (archived; live tasks tracked in Beads)
 - `CLAUDE.md` (project-level): update test file list if it references test_main.py as the monolith
 - `docs/tools/ai-cli-usage.md`: no changes expected (CLI interface unchanged)
 - `README.md`: update coverage badge % if it references a specific number

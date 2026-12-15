@@ -45,14 +45,19 @@ def live_codex_sessions() -> list[LiveCodexSession] | None:
     from . import codex_session, config, session_registry, tmux_binary
     from .session import _session_slot_name
 
+    home = codex_session.codex_home()
     try:
-        home = codex_session.codex_home()
+        paths = sorted((home / codex_session.BINDINGS_DIR).iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+    try:
         with config.inspection_only():
             registry = session_registry.load_registry()["sessions"]
             result = codex_session._tmux(
                 "list-panes", "-a", "-F", "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}"
             )
-        paths = sorted((home / codex_session.BINDINGS_DIR).iterdir())
         index = (home / codex_session.INDEX_FILE).read_text(encoding="utf-8")
         names = dict(codex_session._current_thread_names(codex_session._parse_index(index, strict=True)))
         bindings = {

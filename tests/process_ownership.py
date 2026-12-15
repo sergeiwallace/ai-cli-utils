@@ -36,6 +36,7 @@ itself — must keep its own spawn, and says so at the call site.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import select
 import shutil
@@ -652,7 +653,24 @@ def _watch_tmux_directory(directory: Path, tmux: str) -> None:
     # This exact directory was created empty by the caller and checked before use.
     if directory.exists():
         assert directory.is_dir() and not directory.is_symlink()
-        shutil.rmtree(directory)
+        remove_private_directory(directory)
+
+
+def remove_private_directory(directory: Path, attempts: int = 5) -> None:
+    """Remove ``directory``, again when a process still exiting adds an entry during the removal.
+
+    ``shutil.rmtree`` lists the directory, removes what it listed, then the directory itself, so
+    an entry added in between makes the last step fail with ``ENOTEMPTY``. Any other error, and
+    the last attempt's, is raised.
+    """
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(directory)
+            return
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY or attempt == attempts - 1:
+                raise
+        sleep(0.05)
 
 
 def _session_members(sessions: set[int], born_after: float) -> set[psutil.Process]:

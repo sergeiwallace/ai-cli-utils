@@ -1,3 +1,10 @@
+"""Optional NATS messaging: publish session heartbeats and events, and subscribe to subjects.
+
+The client connects to a local NATS server and, on a host listed in ``[messaging] tunnel_hosts``,
+opens an SSH tunnel to a remote one when the local port is unreachable.
+A publish returns ``False`` when no NATS server can be reached.
+"""
+
 import asyncio
 import contextlib
 import json
@@ -6,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+from typing import Any
 
 import nats
 from nats.errors import NoServersError, TimeoutError
@@ -135,18 +143,25 @@ class NATSClient:
         proc = self._tunnel_proc
         if proc is None:
             return
-        try:
+        with contextlib.suppress(Exception):  # reap best-effort, TimeoutExpired included
             if proc.poll() is None:
                 await asyncio.to_thread(proc.wait, 6)
-        except Exception:  # reap best-effort, TimeoutExpired included
-            pass
 
     # Bound on the whole connect() call, including the library's own retries. Nothing
     # here is on a user-visible critical path -- every caller treats a null client as
     # "messaging unavailable" -- so failing fast always beats blocking.
     _CONNECT_DEADLINE_SECS = 10
+    _HEARTBEAT_CONNECT_DEADLINE_SECS = 0.5
+    _HEARTBEAT_RECONNECT_WAIT_SECS = 0.05
 
-    async def connect(self):
+    async def connect(
+        self,
+        *,
+        max_retries: int = 3,
+        connect_deadline: float | None = None,
+        reconnect_time_wait: float | None = None,
+        open_tunnel: bool = True,
+    ):
         """Connects to NATS with bounded exponential backoff. Gives up after 3 attempts.
 
         Passes max_reconnect_attempts=1 to the nats library to bound its own internal
@@ -171,9 +186,10 @@ class NATSClient:
         error_cb silences the nats library's verbose per-attempt tracebacks — connection
         failures are expected when NATS is not running locally.
         """
-        await self._open_ssh_tunnel()
+        if open_tunnel:
+            await self._open_ssh_tunnel()
         retry_delay = 1
-        max_retries = 3
+        deadline = self._CONNECT_DEADLINE_SECS if connect_deadline is None else connect_deadline
         for attempt in range(max_retries):
             try:
 
@@ -184,13 +200,17 @@ class NATSClient:
                     # Uncovered Lines.
                     pass
 
+                connect_kwargs: dict[str, Any] = {
+                    "servers": self.servers,
+                    "max_reconnect_attempts": 1,
+                    "error_cb": _noop_error_cb,
+                }
+                if reconnect_time_wait is not None:
+                    connect_kwargs["reconnect_time_wait"] = reconnect_time_wait
+                    connect_kwargs["connect_timeout"] = deadline
                 self.nc = await asyncio.wait_for(
-                    nats.connect(
-                        servers=self.servers,
-                        max_reconnect_attempts=1,
-                        error_cb=_noop_error_cb,
-                    ),
-                    timeout=self._CONNECT_DEADLINE_SECS,
+                    nats.connect(**connect_kwargs),
+                    timeout=deadline,
                 )
                 self.js = self.nc.jetstream()
                 return
@@ -229,20 +249,33 @@ class NATSClient:
                     return stream_name
         return None
 
-    async def _publish(self, subject: str, payload: dict, use_jetstream: bool = True) -> bool:
+    async def _publish(
+        self,
+        subject: str,
+        payload: dict,
+        use_jetstream: bool = True,
+        *,
+        fast_fail: bool = False,
+    ) -> bool:
         """Connect if needed and publish. Returns True on success, False if NATS unavailable."""
         if not self.nc:
-            await self.connect()
+            if fast_fail:
+                await self.connect(
+                    max_retries=1,
+                    connect_deadline=self._HEARTBEAT_CONNECT_DEADLINE_SECS,
+                    reconnect_time_wait=self._HEARTBEAT_RECONNECT_WAIT_SECS,
+                    open_tunnel=False,
+                )
+            else:
+                await self.connect()
         if not self.nc:
             return False
         data = json.dumps(payload).encode()
         if use_jetstream and self.js:
-            try:
+            with contextlib.suppress(Exception):  # a failed JetStream publish falls back to core NATS
                 await self._ensure_stream(subject)
                 await self.js.publish(subject, data)
                 return True
-            except Exception:  # JetStream publish failed, fall back to core NATS
-                pass
         # Fallback to core NATS
         await self.nc.publish(subject, data)
         return True
@@ -250,7 +283,7 @@ class NATSClient:
     async def publish_heartbeat(self, session_id: str, data: dict) -> bool:
         """Publishes a worker heartbeat. Fire-and-forget (no ACK required)."""
         subject = f"fleet.worker.{session_id}.heartbeat"
-        return await self._publish(subject, data)
+        return await self._publish(subject, data, fast_fail=True)
 
     async def publish_event(self, session_id: str, event_type: str, data: dict | None = None) -> bool:
         """Publishes a fleet event."""

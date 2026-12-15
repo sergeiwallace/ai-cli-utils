@@ -2,7 +2,7 @@
 
 A test path that slips past its patches resolves tmux's DEFAULT socket, which is the
 operator's live server. The spawn guard lets read-only queries through by design, so it
-never stopped that: a chief-of-staff test read the live server's version through the
+never stopped that: a firstmate test read the live server's version through the
 tmux_setup probe. The root conftest now gives every test its own ``TMUX_TMPDIR`` and
 unsets ``TMUX``, and these tests drive a nested pytest run against a private server that
 stands in for the operator's, so the operator's own server is never touched.

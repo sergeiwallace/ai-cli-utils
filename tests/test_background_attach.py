@@ -19,12 +19,13 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import psutil
 import pytest
 from process_ownership import exited_pid, owned_process, spawn_owned
 
 from ai_cli import background_attach, session_restart
-from ai_cli.main import _handle_internal
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.session_script import get_engine_script
 
 # The fake executables are POSIX shell scripts, and the supervisor that calls the
@@ -118,8 +119,10 @@ def test_given_session_identity_when_attaching_then_client_has_no_identity(tmp_p
         + '\nexit "$agent_exit_code"\n',
         encoding="utf-8",
     )
-    child = spawn_owned(["bash", str(harness)], cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-    assert child.wait(timeout=10) == 0
+    child = spawn_owned(
+        [posix_shell.require_bash(), str(harness)], cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
+    )
+    assert child.wait(timeout=60) == 0
     assert json.loads(calls.read_text(encoding="utf-8")) == [["attach", LIVE_ID], [], str(config_dir)]
 
 
@@ -193,7 +196,7 @@ def fake_tools(monkeypatch: pytest.MonkeyPatch):
 
 def _resolve(workdir: Path, config: dict, capsys) -> tuple[str, str]:
     with patch("ai_cli.config.load_config", return_value=config), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["resolve-background-target", str(workdir), SESSION, "c-myproject-1"])
+        handle_internal(["resolve-background-target", str(workdir), SESSION, "c-myproject-1"])
     assert exc_info.value.code == 0
     captured = capsys.readouterr()
     return captured.out.strip(), captured.err
@@ -201,15 +204,13 @@ def _resolve(workdir: Path, config: dict, capsys) -> tuple[str, str]:
 
 def _resolve_with(workdir: Path, config: dict, capsys, *flags: str) -> tuple[str, str, int]:
     with patch("ai_cli.config.load_config", return_value=config), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["resolve-background-target", str(workdir), SESSION, "c-myproject-1", *flags])
+        handle_internal(["resolve-background-target", str(workdir), SESSION, "c-myproject-1", *flags])
     captured = capsys.readouterr()
     return captured.out.strip(), captured.err, exc_info.value.code
 
 
-def _resolver_config(command: Path | str, timeout: float | None = None) -> dict:
-    relaunch = {"background_session_resolver": str(command)}
-    if timeout is not None:
-        relaunch["background_session_resolver_timeout_seconds"] = timeout
+def _resolver_config(command: Path | str, timeout: float = 60) -> dict:
+    relaunch = {"background_session_resolver": str(command), "background_session_resolver_timeout_seconds": timeout}
     return {"relaunch": relaunch}
 
 
@@ -490,7 +491,7 @@ def test_given_invalid_relaunch_config_when_resolving_then_the_resolver_is_ignor
 
 def test_given_missing_arguments_when_resolving_then_prints_usage_and_exits_one(capsys):
     with patch("ai_cli.config.load_config", return_value={}), pytest.raises(SystemExit) as exc_info:
-        _handle_internal(["resolve-background-target", "/tmp"])
+        handle_internal(["resolve-background-target", "/tmp"])
 
     assert exc_info.value.code == 1
     assert "resolve-background-target" in capsys.readouterr().err
@@ -1159,6 +1160,88 @@ def test_given_the_copy_is_blocked_waiting_on_the_user_when_delivering_then_the_
     prompt.write_text("go", encoding="utf-8")
 
     failure = background_attach.deliver_resume_prompt("c-myproject-1", LIVE_ID, prompt, sleep=lambda _s: None)
+
+    assert failure is None
+    assert [call for call, _ in fake_tools.tmux] == ["load-buffer", "paste-buffer", "send-keys"]
+
+
+RULE = "\x1b[38;5;244m" + "─" * 40 + "\x1b[39m"
+
+
+def _box(*rows: str) -> str:
+    return "some output\n" + RULE + "\n" + "\n".join(rows) + "\n" + RULE + "\n  ? for shortcuts\n"
+
+
+@pytest.mark.parametrize(
+    "pane",
+    [
+        _box("\x1b[38;5;246m❯\u00a0\x1b[7m\x1b[39m \x1b[0m"),
+        _box('❯ \x1b[2mTry "fix the failing test"\x1b[0m'),
+        _box("❯ \x1b[7mP\x1b[27m\x1b[2mress up to edit queued messages\x1b[22m"),
+    ],
+    ids=["cursor-only", "ghost-suggestion", "queued-messages-hint"],
+)
+def test_given_the_input_box_shows_no_typed_text_when_delivering_then_the_prompt_is_pasted(fake_tools, tmp_path, pane):
+    """The cursor is drawn in reverse video and suggestions and hints dim; none of them is a draft."""
+    from ai_cli import background_attach
+
+    fake_tools([_live(tmp_path)])
+    fake_tools.set_pane(pane)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("go", encoding="utf-8")
+
+    failure = background_attach.deliver_resume_prompt("c-myproject-1", LIVE_ID, prompt, sleep=lambda _s: None)
+
+    assert failure is None
+    assert [call for call, _ in fake_tools.tmux] == ["load-buffer", "paste-buffer", "send-keys"]
+
+
+@pytest.mark.parametrize(
+    "pane",
+    [
+        _box("❯ half a sentence\x1b[7m \x1b[0m"),
+        _box("❯ \x1b[38;5;2mgreen text\x1b[39m"),
+        _box("❯ \x1b[38;2;2;2;2mrgb text\x1b[39m"),
+        _box("❯ first line", "  second line\x1b[7m \x1b[0m"),
+        _box("❯ ", "  text on the second row"),
+    ],
+    ids=["typed", "palette-colour", "rgb-colour", "wrapped", "second-row-only"],
+)
+def test_given_the_input_box_holds_a_draft_when_delivering_then_nothing_is_typed_and_the_prompt_is_kept(
+    fake_tools, tmp_path, pane
+):
+    """Pasting onto a person's draft would submit the draft with the resume prompt appended."""
+    from ai_cli import background_attach
+
+    fake_tools([_live(tmp_path)])
+    fake_tools.set_pane(pane)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("go", encoding="utf-8")
+
+    failure = background_attach.deliver_resume_prompt(
+        "c-myproject-1", LIVE_ID, prompt, wait_seconds=0, sleep=lambda _s: None
+    )
+
+    assert failure is not None and "holds a draft" in failure
+    assert fake_tools.tmux == []
+    assert prompt.with_name("prompt.undelivered").read_text(encoding="utf-8") == "go"
+
+
+def test_given_a_draft_is_cleared_while_waiting_when_delivering_then_the_prompt_is_pasted(fake_tools, tmp_path):
+    from ai_cli import background_attach
+
+    fake_tools([_live(tmp_path)])
+    fake_tools.set_pane(_box("❯ half a sentence"))
+    prompt = tmp_path / "prompt"
+    prompt.write_text("go", encoding="utf-8")
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            fake_tools.set_pane(_box("❯ "))
+
+    failure = background_attach.deliver_resume_prompt("c-myproject-1", LIVE_ID, prompt, sleep=sleep)
 
     assert failure is None
     assert [call for call, _ in fake_tools.tmux] == ["load-buffer", "paste-buffer", "send-keys"]

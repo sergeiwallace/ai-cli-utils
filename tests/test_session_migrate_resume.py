@@ -137,3 +137,97 @@ def test_given_no_migration_evidence_when_only_destination_exists_then_refused(s
     code, out, err = _migrate(slot["repo"], "-y")
     assert code == 2, out + err
     assert _everything(slot) == before
+
+
+def _ref(repo, ref: str) -> str | None:
+    res = migration._git(repo, "rev-parse", "--verify", "--quiet", ref)
+    return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+
+
+def test_given_interrupted_rename_with_both_branches_at_same_commit_when_finished_then_recovery_completes(slot):
+    repo = slot["repo"]
+    new_wt = repo / ".worktrees" / NEW
+    old_tip = _ref(repo, f"refs/heads/wt-{OLD}")
+    assert old_tip is not None
+    migration._record_migration(slot["state"], OLD, NEW, repo, new_wt)
+    _git("worktree", "move", str(slot["wt"]), str(new_wt), cwd=repo)
+    _git("branch", f"wt-{NEW}", f"wt-{OLD}", cwd=repo)
+    _git("checkout", "-q", f"wt-{NEW}", cwd=new_wt)
+
+    code, out, err = _migrate(repo, "--finish", "-y")
+
+    assert code == 0, out + err
+    assert _git("symbolic-ref", "--short", "HEAD", cwd=new_wt).strip() == f"wt-{NEW}"
+    assert _ref(repo, f"refs/heads/wt-{OLD}") is None
+    assert _ref(repo, f"refs/heads/wt-{NEW}") == old_tip
+    assert _ref(repo, f"refs/preserved/migrate-session/wt-{OLD}") == old_tip
+    rows = [
+        json.loads(line)
+        for line in (slot["state"] / "session-migrations.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(r.get("old") == OLD and r.get("new") == NEW and r.get("verified") is True for r in rows)
+
+
+def test_given_nested_clean_old_worktree_inside_new_worktree_when_finished_then_nested_worktree_and_branch_recover(
+    slot,
+):
+    repo = slot["repo"]
+    new_wt = repo / ".worktrees" / NEW
+    old_tip = _ref(repo, f"refs/heads/wt-{OLD}")
+    assert old_tip is not None
+    (slot["wt"] / "uncommitted.txt").unlink()
+    migration._record_migration(slot["state"], OLD, NEW, repo, new_wt)
+    _git("worktree", "add", "-q", str(new_wt), "-b", f"wt-{NEW}", f"wt-{OLD}", cwd=repo)
+    _git("worktree", "move", str(slot["wt"]), str(new_wt), cwd=repo)
+    nested = new_wt / OLD
+    assert nested.is_dir()
+
+    code, out, err = _migrate(repo, "--finish", "-y")
+
+    assert code == 0, out + err
+    assert not nested.exists()
+    assert _git("symbolic-ref", "--short", "HEAD", cwd=new_wt).strip() == f"wt-{NEW}"
+    assert _ref(repo, f"refs/heads/wt-{OLD}") is None
+    assert _ref(repo, f"refs/preserved/migrate-session/wt-{OLD}") == old_tip
+
+
+def test_given_dirty_nested_old_worktree_when_finished_then_refused_preserving_uncommitted_files(slot):
+    repo = slot["repo"]
+    new_wt = repo / ".worktrees" / NEW
+    migration._record_migration(slot["state"], OLD, NEW, repo, new_wt)
+    _git("worktree", "add", "-q", str(new_wt), "-b", f"wt-{NEW}", f"wt-{OLD}", cwd=repo)
+    _git("worktree", "move", str(slot["wt"]), str(new_wt), cwd=repo)
+    nested = new_wt / OLD
+    assert (nested / "uncommitted.txt").is_file()
+
+    code, out, err = _migrate(repo, "--finish", "-y")
+
+    assert code == 2, out + err
+    assert str(nested) in out + err
+    assert (nested / "uncommitted.txt").is_file()
+
+
+def test_given_diverged_old_and_new_branches_when_finished_then_refused_naming_both_tips(slot):
+    repo = slot["repo"]
+    new_wt = repo / ".worktrees" / NEW
+    migration._record_migration(slot["state"], OLD, NEW, repo, new_wt)
+    _git("worktree", "move", str(slot["wt"]), str(new_wt), cwd=repo)
+    _git("branch", f"wt-{NEW}", f"wt-{OLD}", cwd=repo)
+    (new_wt / "old_only.txt").write_text("old\n", encoding="utf-8")
+    _git("add", "old_only.txt", cwd=new_wt)
+    _git("commit", "-qm", "old commit", cwd=new_wt)
+    old_tip = _ref(repo, f"refs/heads/wt-{OLD}")
+    _git("checkout", "-q", f"wt-{NEW}", cwd=new_wt)
+    (new_wt / "new_only.txt").write_text("new\n", encoding="utf-8")
+    _git("add", "new_only.txt", cwd=new_wt)
+    _git("commit", "-qm", "new commit", cwd=new_wt)
+    new_tip = _ref(repo, f"refs/heads/wt-{NEW}")
+    assert old_tip is not None and new_tip is not None
+
+    code, out, err = _migrate(repo, "--finish", "-y")
+
+    assert code == 2, out + err
+    assert old_tip in out + err
+    assert new_tip in out + err
+    assert _ref(repo, f"refs/heads/wt-{OLD}") == old_tip
+    assert _ref(repo, f"refs/heads/wt-{NEW}") == new_tip

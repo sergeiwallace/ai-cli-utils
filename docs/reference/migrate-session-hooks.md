@@ -33,12 +33,14 @@ behaves exactly as it does without this feature.
 ```toml
 name = "notes"
 argv = ["python3", "~/bin/notes_rekey.py", "--store", "~/notes"]
+timeout_s = 120
 ```
 
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | non-empty string | label used in every output line and error |
 | `argv` | non-empty list of strings | the program and its leading arguments, never a shell string |
+| `timeout_s` | positive number, optional | the seconds one run of the hook may take, 120 when absent |
 
 A leading `~` in any element is expanded to the home directory, as a shell
 would, so `["python3", "~/bin/notes_rekey.py"]` finds its script; nothing
@@ -46,7 +48,7 @@ else in an argument is expanded. A program whose name ends in
 `.py` is run with the Python interpreter that runs `ai`, so the same file works
 on Windows, where a `.py` file cannot be executed directly.
 
-A file that is not valid TOML, or whose `name` or `argv` does not match the table,
+A file that is not valid TOML, or whose `name`, `argv` or `timeout_s` does not match the table,
 refuses the migration during planning with the file path and the field named.
 
 ## Invocation
@@ -73,7 +75,10 @@ hook notes: moved notes/myrepo-3 -> notes/myrepo-box-3
 | Planning (`--dry-run`) | the hook can do its part | the whole migration is refused before anything is written; the hook's stderr is quoted. Under `--finish`, or a re-run on a slot that already moved, only that hook is skipped: it is reported as pending with its stderr, the rest of the run goes ahead, and the command exits 1 |
 | Real run | done | a `FAILED` warning naming the hook and quoting its stderr; the remaining hooks still run and the command exits 1 |
 
-A program that cannot be started counts as a non-zero exit.
+A program that cannot be started counts as a non-zero exit. So does a run that passes
+its `timeout_s`: it is stopped and reported as exit 124, `timed out after <n> s and was
+stopped`, with the hook file named, so a hook blocked on an unreachable service cannot
+hold a migration or the `--finish` that `ai c` runs at launch.
 
 Planning runs every hook before the first write, so a hook that cannot do its part
 stops the migration while nothing has moved, and a hook extends the refuse-if-live
@@ -193,24 +198,32 @@ argv must name it at least once. A leading `~` in any element is expanded, and a
 when it is absent. A large store pushed from a loaded host can need longer. The
 file is read when the command runs.
 
-After a run re-keys issues in a store, it runs the command once for that store,
-with the store as its working directory, then reads the store again:
+After a run updates a store locally or finds a pending publish, it runs the
+command with the store as its working directory, then reads the store again.
+If a peer assigned more issues to OLD during the publish, up to three extra
+rounds re-key those issues. The rounds publish local changes while the remote
+accepts writes.
 
 | Outcome | Store line | `beads store` part | Exit |
 |---|---|---|---|
 | Exit 0, no issue left on OLD | `(published: <n> re-keyed)` | `done now` | unchanged |
 | Exit 0, an issue still on OLD | `(published: <n> re-keyed)` plus a `NOT converged` warning | `failed: ...` | 1 |
-| Non-zero exit | `(publish failed: exit <code>)` plus a `FAILED` warning quoting stderr | `failed: ...` | 1 |
+| Remote is archived, read-only, or explicitly forbids the push, and no issue remains on OLD | `(publish skipped: ...)`; the local update is kept | `done now` | unchanged |
+| Other non-zero exit, including authentication or connection failure | `(publish failed: exit <code>)` plus a `FAILED` warning with a bounded diagnostic | `failed: ...` | 1 |
 | Ran past `timeout_s` | `(publish failed: timed out after <n> s)` plus a `FAILED (timed out after <n> s)` warning naming the command; a push the command started may still be running and is left to finish | `failed: ...` | 1 |
 | Program cannot be started | `(publish failed: could not start)` plus a `FAILED` warning naming the program | `failed: ...` | 1 |
 | Malformed file, no `{store}`, or a bad `timeout_s` | `(publish failed: ...)` naming the file and the field | `failed: ...` | 1 |
 | No file | `(publish needed: <n> re-keyed, local until the store is published)` | `skipped: publish needed, no publish command is configured` | unchanged |
 
-A run that exits 1 here writes no `finished` row. The run records each publish
-that succeeded in `session-migration-issues.jsonl`, so repeating the same
-`ai migrate-session` or `--finish` command publishes again every store an earlier
-run re-keyed and no publish has confirmed since, even when no issue is left to
-re-key. The command must therefore be safe to repeat.
+A store with no local changes and no pending publish skips the command. Stores
+listed under `archived_repos` or `retired_stores` in the available fleet registry
+are excluded from Beads migration.
+
+A run that exits 1 here writes no `finished` row. The issue journal records each
+successful publish and each resolved read-only skip. A later finish, including
+the one run at launch, retries a pending publish even when no issue is left to
+re-key. The publisher must therefore be safe to repeat. When the finish verifies
+that all parts are complete, launch records the resolution and proceeds.
 
 ## References left after a migration
 

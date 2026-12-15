@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 
 from . import config as _config
 from .copier_recovery import _template_tip
-from .git_repair import _git_env
+from .git_repair import _GIT_TARGETING_VARS, _git_env
 
 _OUTPUT_TAIL_LINES = 20
 _STEP_TIMEOUT = 120
@@ -20,6 +21,19 @@ _STEP_TIMEOUT = 120
 
 class EnvironmentSyncError(RuntimeError):
     """The temp worktree's locked environment could not be synced before the push."""
+
+
+def push_env() -> dict[str, str]:
+    """The environment for a push into the project, whose pre-push hooks run the project's own tests.
+
+    ``_git_env()`` also injects ``core.longpaths`` as ``GIT_CONFIG_COUNT`` with numbered
+    ``GIT_CONFIG_KEY_<n>`` entries. A push checks nothing out, so it needs none, and a hook that
+    drops key-named variables from its environment would leave git a count with no key and fail
+    every git command it runs.
+    """
+    env = {name: value for name, value in os.environ.items() if name not in _GIT_TARGETING_VARS}
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    return env
 
 
 def _redact(text: str) -> str:
@@ -82,6 +96,73 @@ class PendingUpdatePR:
     url: str
 
 
+def _resolve_ssh_hostname(host: str, *, username: str | None, cwd: Path, env: dict[str, str]) -> str:
+    """Resolve an OpenSSH Host alias to its effective HostName, falling back to ``host``."""
+    target = f"{username}@{host}" if username else host
+    try:
+        result = subprocess.run(
+            ["ssh", "-G", "--", target],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=_STEP_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return host
+    if result.returncode != 0:
+        return host
+    for line in result.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "hostname":
+            resolved = parts[1].strip()
+            if resolved:
+                return resolved
+    return host
+
+
+def _github_repo(origin: str, *, cwd: Path, env: dict[str, str]) -> str:
+    is_ssh = "://" not in origin
+    if is_ssh:
+        # Git also accepts SSH remotes in the form git@host:owner/repo.git.
+        origin = re.sub(r"^([^/@]+@)?([^/:]+):", r"ssh://\1\2/", origin)
+    parsed = urlsplit(origin)
+    repo = parsed.path.strip("/").removesuffix(".git")
+    host = parsed.hostname
+    if host is None or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ValueError("expected host and repository path")
+    if is_ssh or parsed.scheme == "ssh":
+        host = _resolve_ssh_hostname(host, username=parsed.username, cwd=cwd, env=env)
+    return f"{host}/{repo}"
+
+
+def _github_repo_is_archived(project_dir: Path) -> bool:
+    env = {**_git_env(), "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        origin = subprocess.run(
+            ["git", "-C", str(project_dir), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=_STEP_TIMEOUT,
+            check=True,
+        )
+        repo = _github_repo(origin.stdout.strip(), cwd=project_dir, env=env)
+        result = subprocess.run(
+            ["gh", "repo", "view", repo, "--json", "isArchived", "--jq", ".isArchived"],
+            cwd=project_dir,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=_STEP_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
 def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpdatePR:
     """Reuse an open PR or publish a versioned branch and open a PR for it."""
     _, short = _template_tip(source)
@@ -90,11 +171,16 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
     env = {**_git_env(), "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}
 
     def run(
-        args: list[str], operation: str, *, acceptable: tuple[int, ...] = (0,), timeout: float = _STEP_TIMEOUT
+        args: list[str],
+        operation: str,
+        *,
+        acceptable: tuple[int, ...] = (0,),
+        timeout: float = _STEP_TIMEOUT,
+        run_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess:
         try:
             result = subprocess.run(
-                args, cwd=wt_dir, capture_output=True, text=True, env=env, timeout=timeout, check=False
+                args, cwd=wt_dir, capture_output=True, text=True, env=run_env or env, timeout=timeout, check=False
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RuntimeError(
@@ -109,15 +195,8 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
 
     git = ["git", "-C", str(wt_dir)]
     origin = run([*git, "remote", "get-url", "origin"], "Origin lookup").stdout.strip()
-    if "://" not in origin:
-        # Git also accepts SSH remotes in the form git@host:owner/repo.git.
-        origin = re.sub(r"^([^/@]+@)?([^/:]+):", r"ssh://\1\2/", origin)
     try:
-        parsed = urlsplit(origin)
-        repo = parsed.path.strip("/").removesuffix(".git")
-        if parsed.hostname is None or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
-            raise ValueError("expected host and repository path")
-        env["GH_REPO"] = f"{parsed.hostname}/{repo}"
+        env["GH_REPO"] = _github_repo(origin, cwd=wt_dir, env=env)
     except ValueError as exc:
         raise RuntimeError("Origin does not identify a GitHub repository") from exc
 
@@ -150,6 +229,7 @@ def _open_update_pr(wt_dir: Path, project_name: str, source: str) -> PendingUpda
             [*git, "push", f"--force-with-lease={ref}:", "origin", f"HEAD:{ref}"],
             "PR branch push",
             timeout=_config.get_copier_pr_push_timeout(),
+            run_env={**push_env(), "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"},
         )
     _record_published_tip(run, git, ref)
 

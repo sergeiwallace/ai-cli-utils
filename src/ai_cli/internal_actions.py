@@ -1,9 +1,9 @@
 """The actions ``ai internal`` accepts: the one table its dispatcher and every help screen read.
 
 ``ai internal`` is parsed by hand, outside Click, so session scripts and hooks that call
-it many times per launch start in milliseconds. ``_dispatch_internal`` refuses any action
-this table does not name, and prints each action's usage from it, so the help and the
-dispatcher cannot disagree.
+it many times per launch start in milliseconds. The dispatcher in :mod:`ai_cli.internal_dispatch`
+refuses any action this table does not name, and prints each action's usage from it, so the
+help and the dispatcher cannot disagree.
 """
 
 from typing import NamedTuple
@@ -94,7 +94,7 @@ INTERNAL_ACTIONS: dict[str, InternalAction] = {
     ),
     "resolve-chief-session": InternalAction(
         "[--machine-key KEY] [--fm-home DIR] [--name NAME]",
-        "Print the running chief-of-staff session as JSON, or exit 1 when none runs here",
+        "Print the running firstmate session as JSON, or exit 1 when none runs here",
     ),
     "resolve-codex-display": InternalAction("", "Print the display variables a Codex session needs"),
     "resolve-codex-session": InternalAction("<ai_name>", "Print the Codex thread a session resumes"),
@@ -111,6 +111,9 @@ INTERNAL_ACTIONS: dict[str, InternalAction] = {
     ),
     "restart-remedy": InternalAction("<tmux_session>", "Print the remedy for a fenced restart"),
     "restore-transcript": InternalAction("<session_id>", "Restore an archived Claude Code transcript"),
+    "resume-reconnect": InternalAction(
+        "<handoff_json_path>", "Resume a remote transport reconnect loop in fresh code after an install update"
+    ),
     "return-tmux-client": InternalAction("<tmux_session_id>", "Switch a tmux client back to the session it came from"),
     "revoke-heartbeat": InternalAction(
         "<session_id> <generation_token>", "Remove the heartbeat record a supervisor generation created"

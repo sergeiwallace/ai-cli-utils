@@ -1,0 +1,1 @@
+- `ai sessions prune` previews this host's session evidence by default. Use `--apply` to archive inactive probe and test rows or rows proved gone while preserving live sessions and retired name holds. The session table shows recorded client metadata and marks locally verified stale rows.

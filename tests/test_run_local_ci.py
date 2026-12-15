@@ -8,6 +8,7 @@ order, and what status would be posted, without running the suite or calling Git
 
 from __future__ import annotations
 
+import os
 import shutil
 import stat
 import subprocess
@@ -15,13 +16,14 @@ import sys
 import tomllib
 from pathlib import Path
 
+import posix_shell
 import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "run_local_ci.py"
 POSIX_ONLY = pytest.mark.skipif(
-    sys.platform == "win32" or shutil.which("bash") is None, reason="stubs are POSIX shell scripts"
+    sys.platform == "win32" or posix_shell.bash() is None, reason="stubs are POSIX shell scripts"
 )
 
 # A check that never runs on this machine, and one with tools that does.
@@ -96,7 +98,8 @@ def test_given_a_sharded_check_when_dry_run_then_it_prints_the_sync_and_one_test
     assert result.returncode == 0, result.stderr
     assert lines[0].startswith("uv sync --locked")
     assert [line for line in lines if "pytest" in line] == [
-        "uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard "
+        "uv run --python 3.14 pytest --tb=short ${SELECT_PLAN_ARGS:-} -p pytest_session_deadline "
+        "--session-deadlines=config/ci-session-deadlines.toml -p pytest_ci_shard "
         f"--ci-shard={shard}/{count} --ci-shard-durations=config/test-durations-windows-tests.json --durations=15 "
         "--junitxml=junit.xml"
         for shard in range(1, count + 1)
@@ -147,6 +150,21 @@ def test_given_a_check_for_another_operating_system_when_run_then_it_refuses_and
 
     assert result.returncode == 2
     assert f"this machine is {sys.platform}" in result.stderr
+    assert "$ uv" not in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the WSL launcher lives in the Windows System32 directory")
+def test_given_only_the_wsl_launcher_on_path_when_a_windows_check_runs_then_it_refuses_and_runs_nothing(
+    tmp_path: Path,
+) -> None:
+    system32 = tmp_path / "Windows" / "System32"
+    system32.mkdir(parents=True)
+    (system32 / "bash.exe").write_bytes(b"")
+
+    result = _run("test-windows", env={**os.environ, "PATH": str(system32)})
+
+    assert result.returncode == 2
+    assert "runs its steps in bash" in result.stderr
     assert "$ uv" not in result.stdout
 
 

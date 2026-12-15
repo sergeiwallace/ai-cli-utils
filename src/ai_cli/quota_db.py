@@ -8,6 +8,7 @@ quota tracking subsystem; quota.py owns rendering and publishing.
 from __future__ import annotations
 
 import contextlib
+import math
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,14 +42,12 @@ def _get_reset_anchor_utc() -> datetime:
       3. Hardcoded default — last-known fallback.
     """
     # 1. Anchor file
-    try:
+    with contextlib.suppress(Exception):
         anchor_file = _get_reset_anchor_path()
         if anchor_file.exists():
             anchor_str = anchor_file.read_text().strip()
             if anchor_str:
                 return datetime.strptime(anchor_str, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-    except Exception:
-        pass
 
     # 2. Config file
     try:
@@ -200,7 +199,7 @@ def _get_current_week_start(now: datetime | None = None) -> str:
     anchor = _get_reset_anchor_utc()
     diff = (anchor - now).total_seconds()
     if diff > 0:
-        periods_back = int(diff / _WEEK_SECONDS) + 1
+        periods_back = math.ceil(diff / _WEEK_SECONDS)
         week_start = anchor - timedelta(seconds=periods_back * _WEEK_SECONDS)
     else:
         elapsed = -diff

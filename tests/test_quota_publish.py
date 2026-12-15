@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import posix_shell
 import pytest
 from conftest import run_cli
 
@@ -63,7 +64,7 @@ class _FakeNats:
             self.kv[key] = json.loads(value)
 
         async def _key_value(bucket):
-            assert bucket == "hw_state"
+            assert bucket == "core_state"
             return kv
 
         kv.put = _put
@@ -236,7 +237,7 @@ def _statusline_writes(tmp_path: Path, rate_limits: dict) -> Path:
         "CC_BILLING_MODE": "subscription",
     }
     done = subprocess.run(
-        ["bash", str(_STATUSLINE)],
+        [posix_shell.require_bash(), str(_STATUSLINE)],
         input=json.dumps(payload),
         capture_output=True,
         text=True,

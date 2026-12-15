@@ -63,7 +63,7 @@ before the registry, so the name tools could not say how to reach one.
 
 ### What a resume reaches
 
-`_resolve_resume_target` in `src/ai_cli/main.py` decides the target once, above the
+`_resolve_resume_target` in `src/ai_cli/session_launch/identity.py` decides the target once, above the
 dry-run exit and above every write the launch makes. In order:
 
 1. A running tmux session, local (`c-<title>`) or remote-launched (`c-r-<title>`): the
@@ -151,6 +151,7 @@ registry rows only.
 <a id="d-1"></a>
 
 #### D-1: What proves a stopped session exists — ✅ Resolved by Claude Opus 5.5: (a) worktree or transcript
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Context.** The old relaunch trusted a registry row held by this machine. The allocator
 writes that row before the session's worktree exists, so the remote side "resumed" a
@@ -168,6 +169,7 @@ command.
 <a id="d-2"></a>
 
 #### D-2: A positional NAME without -r — ✅ Resolved by Claude Opus 5.5: (a) say "new session"
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Context.** `ai c review` creating `myrepo-box-review-ada` is documented and relied on,
 so refusing it would break the label convention.
@@ -182,6 +184,7 @@ so refusing it would break the label convention.
 <a id="d-3"></a>
 
 #### D-3: Legacy sessions in JSON output — ✅ Resolved by Claude Opus 5.5: (a) unchanged
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 - **(a) Unchanged.** Pros: no consumer breaks. Cons: JSON readers do not see legacy
   sessions; `ai locate-session TITLE -j` does report one.

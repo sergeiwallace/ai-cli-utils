@@ -1,0 +1,1 @@
+- The Dependabot version-update config is gone. Renovate already groups and automerges GitHub Actions updates, so each action bump arrived twice as two pull requests.

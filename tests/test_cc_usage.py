@@ -2,7 +2,7 @@
 
 import json
 import urllib.error
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
@@ -76,145 +76,100 @@ def _write_jsonl(path: Path, entries: list[dict]) -> None:
             f.write(json.dumps(e) + "\n")
 
 
-# ---------------------------------------------------------------------------
-# _parse_iso
-# ---------------------------------------------------------------------------
-
-
-class TestParseIso:
-    def test_parse_iso_when_utc_z_suffix_then_returns_aware_datetime(self):
-        dt = _parse_iso("2026-04-17T10:00:00Z")
-        assert dt is not None
-        assert dt.tzinfo is not None
-        assert dt.year == 2026
-
-    def test_parse_iso_when_offset_then_returns_aware_datetime(self):
-        dt = _parse_iso("2026-04-17T10:00:00+00:00")
-        assert dt is not None
-        assert dt.tzinfo is not None
-
-    def test_parse_iso_when_naive_then_attaches_utc(self):
-        dt = _parse_iso("2026-04-17T10:00:00")
-        assert dt is not None
-        assert dt.tzinfo == UTC
-
-    def test_parse_iso_when_invalid_then_returns_none(self):
-        assert _parse_iso("not-a-date") is None
-
-    def test_parse_iso_when_none_then_returns_none(self):
-        assert _parse_iso(None) is None
+def _event(uid="e1", session_id="s1") -> CCTokenEvent:
+    return CCTokenEvent(
+        id=uid,
+        session_id=session_id,
+        project_path="/myapp",
+        machine="m",
+        model="claude-opus-4-6",
+        input_tokens=10,
+        cache_creation_tokens=0,
+        cache_read_tokens=0,
+        output_tokens=20,
+        cc_version="2.1.0",
+        git_branch=None,
+        occurred_at="2026-04-17T10:00:00+00:00",
+    )
 
 
 # ---------------------------------------------------------------------------
-# _decode_project_path
+# Parsing helpers
 # ---------------------------------------------------------------------------
 
 
-class TestDecodeProjectPath:
-    def test_decode_when_leading_dash_then_converts_to_absolute_path(self):
-        result = _decode_project_path("-Users-user-projects-myapp")
-        assert result == "/Users/user/projects/myapp"
-
-    def test_decode_when_no_leading_dash_then_returns_as_is(self):
-        result = _decode_project_path("myproject")
-        assert result == "myproject"
-
-
-# ---------------------------------------------------------------------------
-# _extract_event
-# ---------------------------------------------------------------------------
-
-
-class TestExtractEvent:
-    def test_extract_when_valid_assistant_entry_then_returns_event(self):
-        entry = _make_assistant_entry()
-        event = _extract_event(entry, "sess-1", "/myproject", "mymachine")
-        assert event is not None
-        assert event.id == "entry-1"
-        assert event.session_id == "sess-1"
-        assert event.machine == "mymachine"
-        assert event.model == "claude-opus-4-6"
-        assert event.input_tokens == 100
-        assert event.cache_creation_tokens == 50
-        assert event.cache_read_tokens == 25
-        assert event.output_tokens == 200
-        assert event.cc_version == "2.1.0"
-        assert event.git_branch == "main"
-        assert event.project_path == "/myproject"
-
-    def test_extract_when_no_project_path_then_falls_back_to_cwd(self):
-        entry = _make_assistant_entry(cwd="/fallback/cwd")
-        event = _extract_event(entry, "sess-1", None, "machine")
-        assert event is not None
-        assert event.project_path == "/fallback/cwd"
-
-    def test_extract_when_human_entry_then_returns_none(self):
-        entry = _make_human_entry()
-        assert _extract_event(entry, "sess-1", "/p", "m") is None
-
-    def test_extract_when_no_usage_then_returns_none(self):
-        entry = _make_assistant_entry()
-        entry["message"].pop("usage")
-        assert _extract_event(entry, "sess-1", "/p", "m") is None
-
-    def test_extract_when_no_uuid_then_returns_none(self):
-        entry = _make_assistant_entry()
-        entry.pop("uuid")
-        assert _extract_event(entry, "sess-1", "/p", "m") is None
-
-    def test_extract_when_bad_timestamp_then_returns_none(self):
-        entry = _make_assistant_entry(timestamp="not-a-date")
-        assert _extract_event(entry, "sess-1", "/p", "m") is None
+def test_given_timestamps_when_parsed_then_each_is_utc_aware_or_none():
+    rows = [
+        ("2026-04-17T10:00:00Z", datetime(2026, 4, 17, 10, tzinfo=UTC)),
+        ("2026-04-17T10:00:00+00:00", datetime(2026, 4, 17, 10, tzinfo=UTC)),
+        ("2026-04-17T10:00:00", datetime(2026, 4, 17, 10, tzinfo=UTC)),
+        ("not-a-date", None),
+        (None, None),
+    ]
+    wrong = []
+    for ts, expected in rows:
+        got = _parse_iso(ts)
+        if got != expected or (got is not None and got.tzinfo is None):
+            wrong.append((ts, got))
+    assert wrong == []
 
 
-# ---------------------------------------------------------------------------
-# _read_jsonl
-# ---------------------------------------------------------------------------
+def test_given_project_dir_names_when_decoded_then_only_dash_encoded_ones_become_paths():
+    rows = [("-Users-user-projects-myapp", "/Users/user/projects/myapp"), ("myproject", "myproject")]
+    assert [(name, _decode_project_path(name)) for name, _ in rows] == rows
 
 
-class TestReadJsonl:
-    def test_read_when_valid_file_then_returns_all_entries(self, tmp_path):
-        path = tmp_path / "test.jsonl"
-        _write_jsonl(path, [{"a": 1}, {"b": 2}])
-        result = _read_jsonl(path)
-        assert len(result) == 2
-
-    def test_read_when_file_missing_then_returns_empty_list(self, tmp_path):
-        result = _read_jsonl(tmp_path / "nonexistent.jsonl")
-        assert result == []
-
-    def test_read_when_malformed_line_then_skips_it(self, tmp_path):
-        path = tmp_path / "test.jsonl"
-        path.write_text('{"good": 1}\nnot-json\n{"also": 2}\n')
-        result = _read_jsonl(path)
-        assert len(result) == 2
-
-
-# ---------------------------------------------------------------------------
-# Cursor management
-# ---------------------------------------------------------------------------
+def test_given_an_assistant_entry_when_extracted_then_every_field_maps_and_cwd_backs_up_the_project():
+    entry = _make_assistant_entry(cwd="/fallback/cwd")
+    event = _extract_event(entry, "sess-1", "/myproject", "mymachine")
+    assert event is not None
+    assert (event.id, event.session_id, event.machine, event.model) == (
+        "entry-1",
+        "sess-1",
+        "mymachine",
+        "claude-opus-4-6",
+    )
+    assert (event.input_tokens, event.cache_creation_tokens, event.cache_read_tokens, event.output_tokens) == (
+        100,
+        50,
+        25,
+        200,
+    )
+    assert (event.cc_version, event.git_branch, event.project_path) == ("2.1.0", "main", "/myproject")
+    assert _extract_event(entry, "sess-1", None, "machine").project_path == "/fallback/cwd"
 
 
-class TestCursorManagement:
-    def test_load_cursor_when_missing_then_returns_empty_dict(self, tmp_path):
-        with patch("ai_cli.cc_usage._CURSOR_FILE", tmp_path / "cursor.json"):
-            result = _load_cursor()
-        assert result == {}
+def test_given_entries_without_usage_data_when_extracted_then_none_is_an_event():
+    no_usage = _make_assistant_entry()
+    no_usage["message"].pop("usage")
+    no_uuid = _make_assistant_entry()
+    no_uuid.pop("uuid")
+    rows = {
+        "human": _make_human_entry(),
+        "no usage": no_usage,
+        "no uuid": no_uuid,
+        "bad timestamp": _make_assistant_entry(timestamp="not-a-date"),
+    }
+    assert [label for label, entry in rows.items() if _extract_event(entry, "sess-1", "/p", "m") is not None] == []
 
-    def test_save_and_load_cursor_roundtrip(self, tmp_path):
-        cursor_file = tmp_path / "state" / "cursor.json"
-        with patch("ai_cli.cc_usage._CURSOR_FILE", cursor_file):
-            with patch("ai_cli.cc_usage._STATE_DIR", tmp_path / "state"):
-                _save_cursor({"sess-1": "2026-04-17T10:00:00+00:00"})
-                result = _load_cursor()
-        assert result == {"sess-1": "2026-04-17T10:00:00+00:00"}
 
-    def test_load_cursor_when_corrupt_then_returns_empty_dict(self, tmp_path):
-        cursor_file = tmp_path / "cursor.json"
+def test_given_jsonl_files_when_read_then_good_lines_return_and_missing_files_are_empty(tmp_path):
+    good = tmp_path / "good.jsonl"
+    _write_jsonl(good, [{"a": 1}, {"b": 2}])
+    mixed = tmp_path / "mixed.jsonl"
+    mixed.write_text('{"good": 1}\nnot-json\n{"also": 2}\n')
+    rows = [(good, [{"a": 1}, {"b": 2}]), (mixed, [{"good": 1}, {"also": 2}]), (tmp_path / "absent.jsonl", [])]
+    assert [(p, _read_jsonl(p)) for p, _ in rows] == rows
+
+
+def test_given_cursor_files_when_loaded_then_missing_or_corrupt_read_empty_and_a_save_round_trips(tmp_path):
+    cursor_file = tmp_path / "state" / "cursor.json"
+    with patch("ai_cli.cc_usage._CURSOR_FILE", cursor_file), patch("ai_cli.cc_usage._STATE_DIR", tmp_path / "state"):
+        assert _load_cursor() == {}
+        _save_cursor({"sess-1": "2026-04-17T10:00:00+00:00"})
+        assert _load_cursor() == {"sess-1": "2026-04-17T10:00:00+00:00"}
         cursor_file.write_text("not json")
-        with patch("ai_cli.cc_usage._CURSOR_FILE", cursor_file):
-            result = _load_cursor()
-        assert result == {}
+        assert _load_cursor() == {}
 
 
 # ---------------------------------------------------------------------------
@@ -222,102 +177,43 @@ class TestCursorManagement:
 # ---------------------------------------------------------------------------
 
 
-class TestScanNewEvents:
-    def _setup_claude_dir(self, tmp_path: Path) -> Path:
-        """Create a mock ~/.claude/projects/ structure."""
-        return tmp_path / "projects"
+def test_given_sessions_a_memory_file_and_a_cursor_when_scanned_then_only_new_assistant_events_return(tmp_path):
+    projects_dir = tmp_path / "projects"
+    proj_dir = projects_dir / "-Users-user-myapp"
+    _write_jsonl(
+        proj_dir / "sess-a.jsonl",
+        [
+            _make_human_entry(),
+            _make_assistant_entry(uuid="old", timestamp="2026-04-17T09:00:00Z"),
+            _make_assistant_entry(uuid="new", timestamp="2026-04-17T11:00:00Z"),
+        ],
+    )
+    with (proj_dir / "sess-a.jsonl").open("a") as f:
+        f.write("not-json\n")
+    _write_jsonl(proj_dir / "sess-b.jsonl", [_make_assistant_entry(uuid="b1", timestamp="2026-04-17T10:30:00Z")])
+    _write_jsonl(proj_dir / "memory.jsonl", [_make_assistant_entry(uuid="mem-entry")])
+    cursor = {"sess-a": "2026-04-17T10:00:00+00:00"}
 
-    def test_scan_when_no_projects_dir_then_returns_empty(self, tmp_path):
-        events, cursor = scan_new_events(claude_dir=tmp_path / "nonexistent", machine="testmachine")
-        assert events == []
-        assert cursor == {}
+    with patch.dict("os.environ", {"AI_HOST": "mymachine"}):
+        events, new_cursor = scan_new_events(claude_dir=projects_dir, cursor=cursor)
 
-    def test_scan_when_valid_session_then_returns_events(self, tmp_path):
-        projects_dir = self._setup_claude_dir(tmp_path)
-        proj_dir = projects_dir / "-Users-user-myapp"
-        session_file = proj_dir / "session-uuid-1.jsonl"
-        _write_jsonl(session_file, [_make_assistant_entry(uuid="e1", timestamp="2026-04-17T10:00:00Z")])
+    assert [(e.id, e.session_id, e.machine, e.project_path) for e in events] == [
+        ("new", "sess-a", "mymachine", "/Users/user/myapp"),
+        ("b1", "sess-b", "mymachine", "/Users/user/myapp"),
+    ]
+    assert new_cursor == {"sess-a": "2026-04-17T11:00:00+00:00", "sess-b": "2026-04-17T10:30:00+00:00"}
 
-        events, new_cursor = scan_new_events(claude_dir=projects_dir, machine="testmachine", cursor={})
-        assert len(events) == 1
-        assert events[0].id == "e1"
-        assert events[0].machine == "testmachine"
-        assert "session-uuid-1" in new_cursor
 
-    def test_scan_when_cursor_present_then_skips_old_events(self, tmp_path):
-        projects_dir = self._setup_claude_dir(tmp_path)
-        proj_dir = projects_dir / "-Users-user-myapp"
-        session_file = proj_dir / "session-uuid-1.jsonl"
-        _write_jsonl(
-            session_file,
-            [
-                _make_assistant_entry(uuid="old", timestamp="2026-04-17T09:00:00Z"),
-                _make_assistant_entry(uuid="new", timestamp="2026-04-17T11:00:00Z"),
-            ],
-        )
-
-        cursor = {"session-uuid-1": "2026-04-17T10:00:00+00:00"}
-        events, new_cursor = scan_new_events(claude_dir=projects_dir, machine="m", cursor=cursor)
-        assert len(events) == 1
-        assert events[0].id == "new"
-
-    def test_scan_when_memory_file_then_skips_it(self, tmp_path):
-        projects_dir = self._setup_claude_dir(tmp_path)
-        proj_dir = projects_dir / "-Users-user-myapp"
-        memory_file = proj_dir / "memory.jsonl"
-        _write_jsonl(memory_file, [_make_assistant_entry(uuid="mem-entry")])
-
-        events, _ = scan_new_events(claude_dir=projects_dir, machine="m", cursor={})
-        assert events == []
-
-    def test_scan_when_human_entries_then_skips_them(self, tmp_path):
-        projects_dir = self._setup_claude_dir(tmp_path)
-        proj_dir = projects_dir / "-Users-user-myapp"
-        session_file = proj_dir / "sess.jsonl"
-        _write_jsonl(session_file, [_make_human_entry(), _make_assistant_entry(uuid="a1")])
-
-        events, _ = scan_new_events(claude_dir=projects_dir, machine="m", cursor={})
-        assert len(events) == 1
-        assert events[0].id == "a1"
-
-    def test_scan_when_multiple_sessions_then_updates_cursor_per_session(self, tmp_path):
-        projects_dir = self._setup_claude_dir(tmp_path)
-        proj_dir = projects_dir / "-Users-user-myapp"
-        _write_jsonl(
-            proj_dir / "sess-a.jsonl",
-            [_make_assistant_entry(uuid="a1", timestamp="2026-04-17T10:00:00Z")],
-        )
-        _write_jsonl(
-            proj_dir / "sess-b.jsonl",
-            [_make_assistant_entry(uuid="b1", timestamp="2026-04-17T11:00:00Z")],
-        )
-
-        events, new_cursor = scan_new_events(claude_dir=projects_dir, machine="m", cursor={})
-        assert len(events) == 2
-        assert "sess-a" in new_cursor
-        assert "sess-b" in new_cursor
-
-    def test_scan_when_no_new_events_then_cursor_unchanged(self, tmp_path):
-        projects_dir = self._setup_claude_dir(tmp_path)
-        proj_dir = projects_dir / "-Users-user-myapp"
-        _write_jsonl(
-            proj_dir / "sess.jsonl",
-            [_make_assistant_entry(uuid="e1", timestamp="2026-04-17T10:00:00Z")],
-        )
-
-        cursor = {"sess": "2026-04-17T12:00:00+00:00"}
-        events, new_cursor = scan_new_events(claude_dir=projects_dir, machine="m", cursor=cursor)
-        assert events == []
-        assert new_cursor == cursor
-
-    def test_scan_uses_ai_cli_host_env_when_machine_not_passed(self, tmp_path):
-        projects_dir = self._setup_claude_dir(tmp_path)
-        proj_dir = projects_dir / "-Users-user-myapp"
-        _write_jsonl(proj_dir / "sess.jsonl", [_make_assistant_entry(uuid="e1")])
-
-        with patch.dict("os.environ", {"AI_HOST": "mymachine"}):
-            events, _ = scan_new_events(claude_dir=projects_dir, cursor={})
-        assert events[0].machine == "mymachine"
+def test_given_no_projects_dir_or_nothing_new_when_scanned_then_no_events_and_the_cursor_is_unchanged(tmp_path):
+    projects_dir = tmp_path / "projects"
+    _write_jsonl(
+        projects_dir / "-Users-user-myapp" / "sess.jsonl",
+        [_make_assistant_entry(uuid="e1", timestamp="2026-04-17T10:00:00Z")],
+    )
+    cursor = {"sess": "2026-04-17T12:00:00+00:00"}
+    rows = [(tmp_path / "nonexistent", {}), (projects_dir, cursor)]
+    got = [(d, scan_new_events(claude_dir=d, machine="m", cursor=c)) for d, c in rows]
+    assert got == [(d, ([], c)) for d, c in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -325,77 +221,38 @@ class TestScanNewEvents:
 # ---------------------------------------------------------------------------
 
 
-class TestPushToApi:
-    def _make_event(self, uid="e1") -> CCTokenEvent:
-        return CCTokenEvent(
-            id=uid,
-            session_id="sess-1",
-            project_path="/myapp",
-            machine="testmachine",
-            model="claude-opus-4-6",
-            input_tokens=100,
-            cache_creation_tokens=50,
-            cache_read_tokens=25,
-            output_tokens=200,
-            cc_version="2.1.0",
-            git_branch="main",
-            occurred_at="2026-04-17T10:00:00+00:00",
-        )
+def _response(body: dict) -> MagicMock:
+    resp = MagicMock()
+    resp.read.return_value = json.dumps(body).encode()
+    resp.__enter__ = lambda s: s
+    resp.__exit__ = MagicMock(return_value=False)
+    return resp
 
-    def test_push_when_success_then_returns_inserted_skipped(self):
-        mock_response = MagicMock()
-        mock_response.read.return_value = json.dumps({"inserted": 3, "skipped": 1}).encode()
-        mock_response.__enter__ = lambda s: s
-        mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("ai_cli.cc_usage._open_no_redirect", return_value=mock_response):
-            inserted, skipped = _push_to_api([self._make_event()], "https://example.com", "hw-api-key")
-        assert inserted == 3
-        assert skipped == 1
+def test_given_an_api_url_and_key_when_pushing_then_it_posts_with_bearer_auth_and_returns_the_counts():
+    captured = {}
 
-    def test_push_when_network_error_then_raises(self):
-        with patch("ai_cli.cc_usage._open_no_redirect", side_effect=urllib.error.URLError("timeout")):
-            with pytest.raises(urllib.error.URLError):
-                _push_to_api([self._make_event()], "https://example.com", "hw-api-key")
+    def fake_open(req, timeout=None):
+        captured["url"] = req.full_url
+        captured["auth"] = req.get_header("Authorization")
+        return _response({"inserted": 3, "skipped": 1})
 
-    def test_push_sends_bearer_auth_header(self):
-        captured = {}
+    with patch("ai_cli.cc_usage._open_no_redirect", fake_open):
+        counts = _push_to_api([_event()], "https://example.com///", "mykey")
+    assert counts == (3, 1)
+    assert captured == {"url": "https://example.com/api/v1/usage/cc/ingest", "auth": "Bearer mykey"}
 
-        def fake_urlopen(req, timeout=None):
-            captured["auth"] = req.get_header("Authorization")
-            mock_resp = MagicMock()
-            mock_resp.read.return_value = json.dumps({"inserted": 1, "skipped": 0}).encode()
-            mock_resp.__enter__ = lambda s: s
-            mock_resp.__exit__ = MagicMock(return_value=False)
-            return mock_resp
+    with patch("ai_cli.cc_usage._open_no_redirect", side_effect=urllib.error.URLError("timeout")):
+        with pytest.raises(urllib.error.URLError):
+            _push_to_api([_event()], "https://example.com", "mykey")
 
-        with patch("ai_cli.cc_usage._open_no_redirect", fake_urlopen):
-            _push_to_api([self._make_event()], "https://example.com", "mykey")
 
-        assert captured["auth"] == "Bearer mykey"
-
-    def test_push_url_strips_trailing_slash(self):
-        captured = {}
-
-        def fake_urlopen(req, timeout=None):
-            captured["url"] = req.full_url
-            mock_resp = MagicMock()
-            mock_resp.read.return_value = json.dumps({"inserted": 0, "skipped": 0}).encode()
-            mock_resp.__enter__ = lambda s: s
-            mock_resp.__exit__ = MagicMock(return_value=False)
-            return mock_resp
-
-        with patch("ai_cli.cc_usage._open_no_redirect", fake_urlopen):
-            _push_to_api([self._make_event()], "https://example.com///", "k")
-
-        assert captured["url"] == "https://example.com/api/v1/usage/cc/ingest"
-
-    def test_given_plaintext_or_userinfo_url_when_pushing_then_request_is_not_constructed(self):
-        for api_url in ("http://example.com", "https://key@example.com", "https://éxample.com"):
-            with patch("urllib.request.Request") as request:
-                with pytest.raises(ValueError):
-                    _push_to_api([self._make_event()], api_url, "mykey")
-            request.assert_not_called()
+def test_given_plaintext_or_userinfo_url_when_pushing_then_request_is_not_constructed():
+    for api_url in ("http://example.com", "https://key@example.com", "https://éxample.com"):
+        with patch("urllib.request.Request") as request:
+            with pytest.raises(ValueError):
+                _push_to_api([_event()], api_url, "mykey")
+        request.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -421,144 +278,75 @@ class TestScanAndPush:
         assert "api_url" in result.error or "api_key" in result.error
         assert f"[{section}]" in result.error
 
-    def test_scan_and_push_when_no_new_events_then_returns_zero_counts(self, tmp_path):
-        with patch("ai_cli.cc_usage._load_cursor", return_value={}):
-            with patch("ai_cli.cc_usage.scan_new_events", return_value=([], {})):
-                result = scan_and_push(config=self._CONFIG_OK)
-        assert result.new_events == 0
-        assert result.inserted == 0
-        assert result.error is None
+    def test_given_no_new_events_or_a_dry_run_when_scan_and_push_runs_then_nothing_is_pushed_or_saved(self):
+        rows = [([], False), ([_event()], True)]
+        wrong = []
+        for events, dry_run in rows:
+            with (
+                patch("ai_cli.cc_usage._load_cursor", return_value={}),
+                patch("ai_cli.cc_usage.scan_new_events", return_value=(events, {"s1": "2026-04-17T10:00:00+00:00"})),
+                patch("ai_cli.cc_usage._push_to_api") as push,
+                patch("ai_cli.cc_usage._save_cursor") as save,
+            ):
+                result = scan_and_push(config=self._CONFIG_OK, dry_run=dry_run)
+            got = (push.called, save.called, result.new_events, result.inserted, result.error)
+            if got != (False, False, len(events), 0, None):
+                wrong.append((dry_run, got))
+        assert wrong == []
 
-    def test_scan_and_push_when_dry_run_then_does_not_push(self, tmp_path):
-        events = [
-            CCTokenEvent(
-                id="e1",
-                session_id="s1",
-                project_path="/myapp",
-                machine="m",
-                model="claude-opus-4-6",
-                input_tokens=10,
-                cache_creation_tokens=0,
-                cache_read_tokens=0,
-                output_tokens=20,
-                cc_version="2.1.0",
-                git_branch=None,
-                occurred_at="2026-04-17T10:00:00+00:00",
-            )
-        ]
-        with patch("ai_cli.cc_usage._load_cursor", return_value={}):
-            with patch("ai_cli.cc_usage.scan_new_events", return_value=(events, {"s1": "2026-04-17T10:00:00+00:00"})):
-                with patch("ai_cli.cc_usage._push_to_api") as mock_push:
-                    result = scan_and_push(config=self._CONFIG_OK, dry_run=True)
-
-        mock_push.assert_not_called()
-        assert result.new_events == 1
-        assert result.inserted == 0
-
-    def test_scan_and_push_when_push_succeeds_then_saves_cursor(self, tmp_path):
-        events = [
-            CCTokenEvent(
-                id="e1",
-                session_id="s1",
-                project_path="/myapp",
-                machine="m",
-                model="claude-opus-4-6",
-                input_tokens=10,
-                cache_creation_tokens=0,
-                cache_read_tokens=0,
-                output_tokens=20,
-                cc_version="2.1.0",
-                git_branch=None,
-                occurred_at="2026-04-17T10:00:00+00:00",
-            )
-        ]
+    def test_scan_and_push_when_push_succeeds_then_saves_cursor(self):
         new_cursor = {"s1": "2026-04-17T10:00:00+00:00"}
-
-        with patch("ai_cli.cc_usage._load_cursor", return_value={}):
-            with patch("ai_cli.cc_usage.scan_new_events", return_value=(events, new_cursor)):
-                with patch("ai_cli.cc_usage._push_to_api", return_value=(1, 0)):
-                    with patch("ai_cli.cc_usage._save_cursor") as mock_save:
-                        result = scan_and_push(config=self._CONFIG_OK)
+        with (
+            patch("ai_cli.cc_usage._load_cursor", return_value={}),
+            patch("ai_cli.cc_usage.scan_new_events", return_value=([_event()], new_cursor)),
+            patch("ai_cli.cc_usage._push_to_api", return_value=(1, 0)),
+            patch("ai_cli.cc_usage._save_cursor") as mock_save,
+        ):
+            result = scan_and_push(config=self._CONFIG_OK)
 
         mock_save.assert_called_once_with(new_cursor)
         assert result.inserted == 1
         assert result.error is None
 
     def test_scan_and_push_when_push_fails_then_returns_error(self):
-        events = [
-            CCTokenEvent(
-                id="e1",
-                session_id="s1",
-                project_path=None,
-                machine="m",
-                model="claude-opus-4-6",
-                input_tokens=10,
-                cache_creation_tokens=0,
-                cache_read_tokens=0,
-                output_tokens=20,
-                cc_version=None,
-                git_branch=None,
-                occurred_at="2026-04-17T10:00:00+00:00",
-            )
-        ]
-        with patch("ai_cli.cc_usage._load_cursor", return_value={}):
-            with patch("ai_cli.cc_usage.scan_new_events", return_value=(events, {})):
-                with patch("ai_cli.cc_usage._push_to_api", side_effect=Exception("network error")):
-                    with patch("ai_cli.cc_usage._save_cursor") as mock_save:
-                        result = scan_and_push(config=self._CONFIG_OK)
+        with (
+            patch("ai_cli.cc_usage._load_cursor", return_value={}),
+            patch("ai_cli.cc_usage.scan_new_events", return_value=([_event()], {})),
+            patch("ai_cli.cc_usage._push_to_api", side_effect=Exception("network error")),
+            patch("ai_cli.cc_usage._save_cursor") as mock_save,
+        ):
+            result = scan_and_push(config=self._CONFIG_OK)
 
         mock_save.assert_not_called()
         assert result.error == "network error"
         assert result.error_kind == "transient"
 
-    def test_given_config_error_when_push_command_runs_then_exits_with_ex_config(self):
-        result = PushResult(error="missing API configuration", error_kind="config")
-        with patch("ai_cli.cc_usage.scan_and_push", return_value=result):
-            exit_code, _, _ = run_cli(["ai", "cc-usage", "push"])
-
-        assert exit_code == EX_CONFIG
-
-    def test_given_transient_error_when_push_command_runs_then_exits_with_ex_tempfail(self):
-        result = PushResult(error="network error", error_kind="transient")
-        with patch("ai_cli.cc_usage.scan_and_push", return_value=result):
-            exit_code, _, _ = run_cli(["ai", "cc-usage", "push"])
-
-        assert exit_code == EX_TEMPFAIL
+    def test_given_config_or_transient_errors_when_push_command_runs_then_each_exits_with_its_code(self):
+        rows = [("config", EX_CONFIG), ("transient", EX_TEMPFAIL)]
+        got = []
+        for kind, _ in rows:
+            with patch("ai_cli.cc_usage.scan_and_push", return_value=PushResult(error="failed", error_kind=kind)):
+                exit_code, _, _ = run_cli(["ai", "cc-usage", "push"])
+            got.append((kind, exit_code))
+        assert got == rows
 
     def test_scan_and_push_batches_large_event_sets(self):
-        events = [
-            CCTokenEvent(
-                id=f"e{i}",
-                session_id="s1",
-                project_path=None,
-                machine="m",
-                model="model",
-                input_tokens=1,
-                cache_creation_tokens=0,
-                cache_read_tokens=0,
-                output_tokens=1,
-                cc_version=None,
-                git_branch=None,
-                occurred_at="2026-04-17T10:00:00+00:00",
-            )
-            for i in range(1200)
-        ]
+        events = [_event(uid=f"e{i}") for i in range(1200)]
         call_sizes = []
 
         def fake_push(batch, api_url, api_key):
             call_sizes.append(len(batch))
             return len(batch), 0
 
-        with patch("ai_cli.cc_usage._load_cursor", return_value={}):
-            with patch("ai_cli.cc_usage.scan_new_events", return_value=(events, {})):
-                with patch("ai_cli.cc_usage._push_to_api", side_effect=fake_push):
-                    with patch("ai_cli.cc_usage._save_cursor"):
-                        scan_and_push(config=self._CONFIG_OK)
+        with (
+            patch("ai_cli.cc_usage._load_cursor", return_value={}),
+            patch("ai_cli.cc_usage.scan_new_events", return_value=(events, {})),
+            patch("ai_cli.cc_usage._push_to_api", side_effect=fake_push),
+            patch("ai_cli.cc_usage._save_cursor"),
+        ):
+            scan_and_push(config=self._CONFIG_OK)
 
-        assert len(call_sizes) == 3  # 500 + 500 + 200
-        assert call_sizes[0] == 500
-        assert call_sizes[1] == 500
-        assert call_sizes[2] == 200
+        assert call_sizes == [500, 500, 200]
 
 
 # ---------------------------------------------------------------------------
@@ -566,20 +354,18 @@ class TestScanAndPush:
 # ---------------------------------------------------------------------------
 
 
-class TestGetCursorSummary:
-    def test_summary_when_empty_cursor_then_returns_zero(self):
-        with patch("ai_cli.cc_usage._load_cursor", return_value={}):
-            summary = get_cursor_summary()
-        assert summary["sessions_tracked"] == 0
-        assert summary["last_push"] is None
-
-    def test_summary_when_cursor_has_entries_then_returns_max_ts(self):
-        cursor = {
-            "sess-a": "2026-04-17T09:00:00+00:00",
-            "sess-b": "2026-04-17T11:00:00+00:00",
-            "sess-c": "2026-04-17T10:00:00+00:00",
-        }
+def test_given_empty_or_filled_cursors_when_summarised_then_counts_and_latest_push_follow_them():
+    filled = {
+        "sess-a": "2026-04-17T09:00:00+00:00",
+        "sess-b": "2026-04-17T11:00:00+00:00",
+        "sess-c": "2026-04-17T10:00:00+00:00",
+    }
+    rows = [
+        ({}, {"sessions_tracked": 0, "last_push": None}),
+        (filled, {"sessions_tracked": 3, "last_push": "2026-04-17T11:00:00+00:00"}),
+    ]
+    got = []
+    for cursor, _ in rows:
         with patch("ai_cli.cc_usage._load_cursor", return_value=cursor):
-            summary = get_cursor_summary()
-        assert summary["sessions_tracked"] == 3
-        assert summary["last_push"] == "2026-04-17T11:00:00+00:00"
+            got.append((cursor, get_cursor_summary()))
+    assert got == rows

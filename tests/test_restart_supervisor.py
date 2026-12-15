@@ -18,14 +18,16 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import posix_shell
 import psutil
 import pytest
 from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
-from process_ownership import bounded_supervisor
+from process_ownership import bounded_supervisor, spawn_owned
 from process_wait import process_wait_seconds
 
-from ai_cli import config, main, session_restart, session_run_state
+from ai_cli import config, session_restart, session_run_state, session_script
+from ai_cli.session_launch import engine_command as launch_engine_command
 
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
 OTHER_ID = "22222222-2222-4222-8222-222222222222"
@@ -173,7 +175,7 @@ os.fsync = fsync
             return guarded_run([sys.executable, str(binaries / "claude"), *argv[1:]], **kwargs)
         return guarded_run(argv, **kwargs)
 
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: shutil.which("bash"))
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: posix_shell.bash())
     (home / ".claude" / "settings.json").write_text('{"remoteControlAtStartup":true}', encoding="utf-8")
     transcript_dir = home / ".claude" / "projects" / "myproject"
     transcript_dir.mkdir(parents=True)
@@ -315,9 +317,9 @@ os.execv({str(binaries / "bash")!r}, ['bash', *sys.argv[1:]])
             encoding="utf-8",
         )
         shell.chmod(0o700)
-        monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: str(shell))
+        monkeypatch.setattr(session_script, "resolve_session_shell", lambda: str(shell))
         launch_log = root / "launch.log"
-        source = main._engine_script_from_meta(
+        source = launch_engine_command._engine_script_from_meta(
             {
                 "engine": "c",
                 "ai_name": TITLE,
@@ -330,7 +332,7 @@ os.execv({str(binaries / "bash")!r}, ['bash', *sys.argv[1:]])
         )
         fenced: dict = {"status": "failed"}
         if request.param == "dead-fenced":
-            target = subprocess.Popen([sys.executable, "-c", "pass"])
+            target = spawn_owned([sys.executable, "-c", "pass"])
             target.wait(timeout=_PROCESS_WAIT_SECONDS)
             fenced.update(
                 version=1,
@@ -344,10 +346,10 @@ os.execv({str(binaries / "bash")!r}, ['bash', *sys.argv[1:]])
             session_restart._atomic_json(session_restart.state_paths(SESSION)[2], fenced)
     else:
         source = legacy
-    main._write_launch_script_if_changed(script, source)
+    launch_engine_command._write_launch_script_if_changed(script, source)
     # Freeze the old child's shell selection independently of the current preference.
     # The fixture uses bash, so the refreshed program must use the same shell here.
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     # Without a terminal or a reaper lease, the supervisor and all its
     # descendants stay in the group the launcher creates.
     with (
@@ -380,6 +382,43 @@ def test_given_failed_request_when_waiting_then_ac_a_1_no_child_relaunch(fenced_
     assert not (root / "launches").exists()
     assert not (root / "resolver-calls").exists()
     assert session_restart._object(session_restart.state_paths(SESSION)[2]) == {"status": "failed"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX supervisor fixture")
+@pytest.mark.real_tmux
+@pytest.mark.parametrize("supervisor_fixture", ["current"], indirect=True)
+def test_given_full_exit_claim_when_the_client_quits_then_the_generated_supervisor_acknowledges_and_stops(
+    supervisor_fixture,
+):
+    root, _script, supervisor = supervisor_fixture
+    launches = root / "launches"
+    agent = psutil.Process(_wait_for(lambda: _launch_records(launches), supervisor)[0]["pid"])
+    registry = session_run_state.registry
+
+    def claim(doc):
+        row = session_run_state._find(doc, SESSION)
+        row["wind_down"] = {
+            "version": 1,
+            "request_id": "request-1",
+            "generation": row["generation"],
+            "boot_id": row["boot_id"],
+            "phase": "quit_claimed",
+            "targets": {
+                "supervisor": {"pid": supervisor.pid, "started_at": psutil.Process(supervisor.pid).create_time()},
+                "agent": {"pid": agent.pid, "started_at": agent.create_time()},
+                "descendants": [],
+            },
+        }
+        return True
+
+    registry._mutate(claim)
+    agent.terminate()
+    assert supervisor.wait(timeout=_PROCESS_WAIT_SECONDS) == 0
+
+    row = session_run_state._find(registry.load_registry(), SESSION)
+    assert row["wind_down"]["supervisor_acknowledged_at"]
+    assert len(_launch_records(launches)) == 1
+    assert len((root / "child-launches").read_text(encoding="utf-8").splitlines()) == 1
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX supervisor fixture")

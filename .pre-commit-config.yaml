@@ -47,7 +47,7 @@ repos:
 
   # ── Python: ruff (check, report-only + format) ───────────────────────────
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
       # Exclude .githooks/ — those .py files are vendored from project-template and
       # are re-linted at each repo's own line-length (88/100/120/150 vary across the
@@ -165,11 +165,11 @@ repos:
       # the interpreter, and a `language: system` hook otherwise runs under
       # whatever python3 is first on the committing shell's PATH -- measuring
       # the wrong environment, which is the exact conflation being guarded
-      # against. `--no-sync` so a commit never silently provisions a venv; a
-      # missing or wrong-version environment fails loudly instead.
+      # against. `in_project_env.py` runs it under `uv run --no-sync` so a commit
+      # never provisions or creates a venv; a missing one fails loudly instead.
       - id: python-version-sync
         name: python version sync (.python-version == CI == requires-python == interpreter)
-        entry: uv run --no-sync python scripts/check_python_version_sync.py
+        entry: python3 scripts/in_project_env.py python scripts/check_python_version_sync.py
         language: system
         pass_filenames: false
         always_run: true
@@ -197,7 +197,7 @@ repos:
       # provisioning a venv.
       - id: pyright
         name: pyright (type check src/ -- parity with CI's lint job)
-        entry: uv run --no-sync pyright src/
+        entry: python3 scripts/in_project_env.py pyright src/
         language: system
         stages: [pre-push]
         pass_filenames: false
@@ -241,6 +241,13 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: commit-identities
+        name: commit identities (author, committer and co-author emails are allowlisted)
+        entry: python3 scripts/in_project_env.py python scripts/check_commit_identities.py
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
       # doc-alignment (AI-CLI-ckzk): the other check CI's lint job ran and the local
       # gate did not. 0.26s measured, so unlike pyright it is cheap enough to run on
       # every commit rather than only before a push.
@@ -257,7 +264,7 @@ repos:
       # reads changes. `uv run --no-sync` for the reason python-version-sync gives.
       - id: generate-docs
         name: generated CLI reference and README index are current
-        entry: uv run --no-sync python scripts/generate_docs.py --check
+        entry: python3 scripts/in_project_env.py python scripts/generate_docs.py --check
         language: system
         pass_filenames: false
         files: ^(src/|README\.md$|docs/|scripts/generate_docs\.py$)
@@ -270,11 +277,20 @@ repos:
         always_run: true
       - id: selected-tests
         name: selected tests (plan the pushed commit, run its selection within the local budget)
-        entry: uv run --no-sync python scripts/select_tests.py run -b origin/main
+        entry: python3 scripts/in_project_env.py python scripts/select_tests.py run -b origin/main
         language: system
         stages: [pre-push]
         pass_filenames: false
         always_run: true
+
+      - id: pr-task-link
+        name: new wt/* branch names one real open Beads task
+        entry: scripts/pr_task_link_push.sh
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+
       - id: bd-precommit-validate
         name: bd dual-ID invariant (a staged .beads/issues.jsonl mirror, if tracked)
         entry: bd-precommit-validate

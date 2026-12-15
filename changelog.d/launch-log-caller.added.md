@@ -1,0 +1,1 @@
+- A launch log's first line now names what started the launch: its entry point (`ai c`, `ai c --is-remote`, a boot relaunch or a requested relaunch) and its parent process's pid and first command words, so two launches of one session a few seconds apart can be told apart afterwards.

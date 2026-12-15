@@ -244,3 +244,23 @@ def test_given_running_row_from_an_earlier_boot_when_marked_exited_by_hand_then_
     assert result.exit_code == 0, result.output
     assert state.run_state(record()) == "exited"
     assert record()["exit"]["cause"] == "host_reboot"
+
+
+def test_given_stale_relaunch_argv_when_reattaching_then_relaunch_argv_syncs_to_boot_recipe(tmp_path):
+    recipe = {
+        "engine": "c",
+        "session_name": "c-myproject-alpha",
+        "owning_host": "host-a",
+        "cwd": str(tmp_path),
+        "argv": ["ai", "c", "myproject-alpha"],
+    }
+    state.register("c-myproject-alpha", recipe=recipe, host="host-a", new_start=True)
+
+    def corrupt(doc):
+        doc["sessions"][0]["relaunch_argv"] = ["ai", "c", "c-r-session-77"]
+        return True
+
+    registry._mutate(corrupt, timeout=2)
+    updated = state.register("c-myproject-alpha", recipe=recipe, host="host-a", new_start=False)
+    assert updated["relaunch_argv"] == ["ai", "c", "myproject-alpha"]
+    assert record()["relaunch_argv"] == ["ai", "c", "myproject-alpha"]

@@ -53,10 +53,11 @@ from portalocker.exceptions import LockException
 from . import config as _config
 from . import name_registry as reg
 from . import session_exit, session_naming, tmux_binary
+from . import session_migrate as _session_migrate
 from . import session_registry as run_registry
 from . import session_run_state as run_state
 from .session_adopt import AdoptionError
-from .session_migrate import _session_variants, _tmux_names
+from .session_migrate import _session_variants
 from .session_retire import (
     LEDGER_FILENAME,
     RetireError,
@@ -205,7 +206,7 @@ def _stop(s: _Session, dry_run: bool) -> Step:
         raise DeleteRefused("stop", str(exc)) from exc
     row = next((r for r in doc["sessions"] if r.get("kind") == "local" and r.get("name") == key), None)
     has_tmux = tmux_binary.which() is not None
-    live = sorted(set(_tmux_names()) & {s.name, *_session_variants(s.name)}) if has_tmux else []
+    live = sorted(set(_session_migrate._tmux_names()) & {s.name, *_session_variants(s.name)}) if has_tmux else []
     if row is not None:
         return _stop_registered(s, key, row, live, dry_run)
     if not has_tmux:
@@ -232,7 +233,7 @@ def _stop(s: _Session, dry_run: bool) -> Step:
             session_exit._tmux(["kill-session", "-t", f"={target}"])
         except ValueError as exc:
             raise DeleteRefused("stop", f"tmux kill-session {target} failed: {exc}") from exc
-    left = sorted(set(_tmux_names()) & set(live))
+    left = sorted(set(_session_migrate._tmux_names()) & set(live))
     if left:
         raise DeleteRefused("stop", f"tmux session {', '.join(left)} is still running after kill-session")
     return Step("stop", "done", f"killed tmux session {', '.join(live)}")
@@ -281,7 +282,7 @@ def _retire(s: _Session, dry_run: bool) -> Step:
         raise DeleteRefused("retire", f"the worktrees of {s.repo} cannot be listed: {exc}") from exc
 
     def after_stop() -> list[str]:
-        return [name for name in _tmux_names() if name not in s.stopping]
+        return [name for name in _session_migrate._tmux_names() if name not in s.stopping]
 
     try:
         result = retire_session(s.repo, s.name, dry_run=dry_run, tmux_names=after_stop if dry_run else None)

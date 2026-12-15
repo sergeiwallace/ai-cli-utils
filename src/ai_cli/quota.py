@@ -8,7 +8,6 @@ Claude Code reports one. Snapshots and usage records live in local SQLite at
 ~/.local/state/ai-cli/quota.db (no external server dependency).
 """
 
-import asyncio
 import contextlib
 import json
 import os
@@ -40,6 +39,8 @@ _STATUSLINE_RED = "\033[31m"
 _STATUSLINE_CYAN = "\033[36m"
 _STATUSLINE_MAGENTA = "\033[35m"
 _STATUSLINE_GOOGLE_BLUE = "\033[1;38;2;66;133;244m"
+_STATUSLINE_BOLD_YELLOW = "\033[1;33m"
+_STATUSLINE_DIM_ITALIC = "\033[2;3m"
 
 EX_CONFIG = 78
 EX_TEMPFAIL = 75
@@ -448,7 +449,7 @@ def _publish_quota_snapshot(snapshot: QuotaSnapshot) -> None:
                 # read current quota without SSHing to the local DB. Key is
                 # machine-suffixed (AI_HOST) for multi-machine disambiguation.
                 kv_key = f"quota.claude.current.{machine}" if machine else "quota.claude.current"
-                await bus.kv_put("hw_state", kv_key, payload)
+                await bus.kv_put("core_state", kv_key, payload)
         finally:
             await bus.close()
 
@@ -571,6 +572,8 @@ def _try_read_kv_snapshot() -> dict | None:
     result: list[dict | None] = [None]
 
     def _read() -> None:
+        import asyncio
+
         from .event_bus import NatsBus, open_bus
 
         try:
@@ -585,9 +588,8 @@ def _try_read_kv_snapshot() -> dict | None:
 
         async def _do() -> None:
             try:
-                result[0] = await asyncio.wait_for(bus.kv_get("hw_state", kv_key), timeout=0.45)
-            except Exception:
-                pass
+                with contextlib.suppress(Exception):
+                    result[0] = await asyncio.wait_for(bus.kv_get("core_state", kv_key), timeout=0.45)
             finally:
                 with contextlib.suppress(Exception):
                     await bus.close()
@@ -750,7 +752,7 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
             _out.raw(Untagged.STATUSLINE, rendered)
         return 0
 
-    try:
+    with contextlib.suppress(Exception):
         from datetime import datetime
 
         now = datetime.now(UTC)
@@ -788,7 +790,7 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
                 )
                 if kv_ts > local_ts:
                     # KV has fresher data — persist it locally and use it
-                    try:
+                    with contextlib.suppress(Exception):
                         record_quota_snapshot(
                             usage_percent=kv["usage_percent"],
                             session_pct=kv.get("session_pct"),
@@ -807,8 +809,6 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
                             (week_start_str,),
                         ).fetchall()
                         conn2.close()
-                    except Exception:
-                        pass
 
         if not rows:
             # No seven-day value from any source: render nothing. The statusline never
@@ -846,8 +846,6 @@ def quota_statusline_part(*, provider: str = "claude") -> int:
             Untagged.STATUSLINE,
             segment.render(usage_pct, reset_epoch, now.timestamp(), arrow_char) + seedling_suffix + stale_suffix,
         )
-    except Exception:
-        pass
     return 0
 
 

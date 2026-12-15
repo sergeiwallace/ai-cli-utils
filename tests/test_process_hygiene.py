@@ -27,7 +27,6 @@ from ai_cli.process_hygiene import (
     collect_remote_processes,
     format_ps_table,
     score_mosh_server,
-    score_signal_watch,
     score_watcher,
 )
 
@@ -192,38 +191,6 @@ class TestScoreMoshServer:
 
 
 # ---------------------------------------------------------------------------
-# score_signal_watch
-# ---------------------------------------------------------------------------
-
-
-class TestScoreSignalWatch:
-    def test_given_tmux_session_gone_then_suspect(self):
-        # tmux session gone (+30) + age > 12h (+20) = 50 → suspect
-        score, detail = score_signal_watch(
-            pid=1234,
-            age_seconds=13 * 3600.0,
-            args="ai internal signal-watch myproject mysession",
-            tmux_sessions={},
-        )
-        assert score >= SUSPECT_THRESHOLD
-        assert "mysession" in detail
-
-    def test_given_tmux_session_alive_then_active(self):
-        score, detail = score_signal_watch(
-            pid=1234,
-            age_seconds=3600.0,
-            args="ai internal signal-watch myproject mysession",
-            tmux_sessions={"mysession": True},
-        )
-        assert score < SUSPECT_THRESHOLD
-
-    def test_given_age_over_12h_then_extra_points(self):
-        score_short, _ = score_signal_watch(1234, 3600.0, "ai internal signal-watch p s", {})
-        score_long, _ = score_signal_watch(1234, 13 * 3600.0, "ai internal signal-watch p s", {})
-        assert score_long > score_short
-
-
-# ---------------------------------------------------------------------------
 # score_watcher
 # ---------------------------------------------------------------------------
 
@@ -320,17 +287,6 @@ class TestCollectLocalProcesses:
         )
         assert len(procs) == 1
         assert procs[0].verdict == "active"
-
-    def test_given_signal_watch_with_gone_session_when_collected_then_suspect(self):
-        # session gone (+30) + age > 12h (+20) = 50 → suspect
-        ps_out = self._ps_out("2345 python3 13:00:00 ai internal signal-watch myproject mysession")
-        procs = collect_local_processes(
-            ps_fn=lambda: (ps_out, 0),
-            lsof_fn=lambda: ("", 0),
-            tmux_fn=lambda: ("", 0),
-        )
-        assert len(procs) == 1
-        assert procs[0].verdict in ("suspect", "orphaned")
 
     def test_given_autossh_when_collected_then_active_and_persistent(self):
         ps_out = self._ps_out("3456 autossh 10:00:00 autossh -R 9222:localhost:9222 host")

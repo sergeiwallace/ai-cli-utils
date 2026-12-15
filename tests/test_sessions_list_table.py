@@ -1,6 +1,7 @@
 """`ai sessions` and `ai sessions list` print a grouped, sorted table of this host's and other hosts' sessions."""
 
 import json
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -9,8 +10,12 @@ import pytest
 from click.testing import CliRunner
 from test_session_registry import state_home as state_home
 
+from ai_cli import name_registry
 from ai_cli import session_registry as registry
 from ai_cli import session_state_publish as publish
+from ai_cli.canonical_worktrees import get_canonical_worktree_registry_path, register_canonical_worktree
+from ai_cli.config import load_config
+from ai_cli.fleet_registry import artifact_path
 from ai_cli.main import _cli_group
 
 REPO = Path(__file__).resolve().parents[1]
@@ -50,10 +55,10 @@ def host(state_home, monkeypatch):
         path.write_text(json.dumps({"schema": 2, "machine": LOCAL, "sessions": list(records)}), encoding="utf-8")
 
     write(
-        _record("c-myproject-eve", "exited", changed="2026-01-03T00:00:00Z"),
-        _record("c-myproject-bob", "running", changed="2026-01-01T00:00:00Z"),
-        _record("c-myproject-amy", "unknown"),
-        _record("c-myproject-ada", "running", changed="2026-01-02T00:00:00Z", relaunch="never"),
+        _record("c-myproject-4", "exited", changed="2026-01-03T00:00:00Z"),
+        _record("c-myproject-3", "running", changed="2026-01-01T00:00:00Z"),
+        _record("c-myproject-2", "unknown"),
+        _record("c-myproject-1", "running", changed="2026-01-02T00:00:00Z", relaunch="never"),
     )
     return cfg, write
 
@@ -63,7 +68,7 @@ def _git(cwd, *args):
 
 
 @pytest.fixture
-def published(host, tmp_path):
+def published(host, tmp_path, request):
     """A bare publication remote preloaded with snapshots, plus a fresh reader checkout."""
     cfg, _ = host
     remote, repo = tmp_path / "remote.git", tmp_path / "repo"
@@ -74,12 +79,17 @@ def published(host, tmp_path):
     _git(remote, "config", "user.name", "Example User")
     _git(remote, "config", "user.email", "user@example.com")
     _git(repo, "remote", "add", "origin", str(remote))
-    for other, sessions in {
-        LOCAL: {"c-myproject-bob": "running"},
-        "host-b": {"c-webapp-kim": "running", "c-webapp-lou": "exited"},
-        "host-c": {"c-myapp-max": "running"},
-        "host-d": {},
-    }.items():
+    snapshots = getattr(
+        request,
+        "param",
+        {
+            LOCAL: {"c-myproject-3": "running"},
+            "host-b": {"c-webapp-1": "running", "c-webapp-2": "exited"},
+            "host-c": {"c-myapp-1": "running"},
+            "host-d": {},
+        },
+    )
+    for other, sessions in snapshots.items():
         lines = [f'host = "{other}"', 'boot_id = ""', 'published_at = "2026-01-04T00:00:00Z"']
         for name, run_state in sessions.items():
             lines += ["", f'[sessions."{name}"]', f'run_state = "{run_state}"', 'cause = ""']
@@ -137,7 +147,7 @@ def test_given_sessions_when_listed_then_one_aligned_table_has_headers_and_no_lo
     header, body = _table(out)
     lines = [line for line in out.splitlines() if "c-myproject" in line]
 
-    assert header.split() == ["HOST", "SESSION", "STATUS", "CAUSE", "CHANGED", "RELAUNCH"]
+    assert header.split() == ["HOST", "CLIENT", "SESSION", "STATUS", "CAUSE", "CHANGED", "RELAUNCH"]
     assert not any("[sessions]" in line for line in lines)
     assert len(body) == 4
     assert {line.index("c-myproject") for line in lines} == {header.index("SESSION")}
@@ -148,44 +158,43 @@ def test_given_mixed_states_when_listed_with_all_then_active_rows_come_first_and
     _, body = _table(_run("sessions", "list", "-a"))
 
     assert [row["SESSION"] for row in body] == [
-        "c-myproject-ada",
-        "c-myproject-bob",
-        "c-myproject-amy",
-        "c-myproject-eve",
+        "c-myproject-1",
+        "c-myproject-3",
+        "c-myproject-2",
+        "c-myproject-4",
     ]
     assert [row["STATUS"] for row in body] == ["running", "running", "unknown", "exited"]
     assert [row["HOST"] for row in body] == [LOCAL, "", "", ""]
 
 
-def test_given_exited_sessions_when_bare_ai_sessions_runs_then_only_running_rows_print(host):
+def test_given_exited_sessions_when_bare_ai_sessions_runs_then_every_row_prints(host):
     bare = _run("sessions")
     listed = _run("sessions", "list")
 
     assert bare == listed
-    assert "c-myproject-ada" in bare and "c-myproject-bob" in bare
-    assert "c-myproject-eve" not in bare and "c-myproject-amy" not in bare
-    assert "c-myproject-eve" in _run("sessions", "list", "--all")
+    assert "c-myproject-1" in bare and "c-myproject-3" in bare
+    assert "c-myproject-4" in bare and "c-myproject-2" in bare
 
 
 def test_given_a_sort_flag_when_listed_then_it_overrides_the_config_order(host):
     cfg, _ = host
-    cfg["sessions_list"] = {"sort_by": ["name"], "show_all": True}
+    cfg["sessions_list"] = {"sort_by": ["name"]}
     by_config = _sessions(_run("sessions", "list"))
     by_flag = _sessions(_run("sessions", "list", "-s", "changed"))
 
-    assert by_config == ["c-myproject-ada", "c-myproject-amy", "c-myproject-bob", "c-myproject-eve"]
-    assert by_flag == ["c-myproject-eve", "c-myproject-amy", "c-myproject-ada", "c-myproject-bob"]
+    assert by_config == ["c-myproject-1", "c-myproject-2", "c-myproject-3", "c-myproject-4"]
+    assert by_flag == ["c-myproject-4", "c-myproject-2", "c-myproject-1", "c-myproject-3"]
 
 
 def test_given_group_by_status_in_config_when_a_flag_says_none_then_the_flag_wins(host):
     cfg, _ = host
-    cfg["sessions_list"] = {"group_by": "status", "show_all": True}
+    cfg["sessions_list"] = {"group_by": "status"}
     header, body = _table(_run("sessions", "list"))
-    assert header.split()[0] == "STATUS"
+    assert header.split()[:4] == ["HOST", "CLIENT", "SESSION", "STATUS"]
     assert [row["STATUS"] for row in body if row["STATUS"]] == ["running", "unknown", "exited"]
 
-    header, _ = _table(_run("sessions", "list", "--group-by", "none"))
-    assert header.split()[0] == "HOST"
+    _, body = _table(_run("sessions", "list", "--group-by", "none"))
+    assert all(row["STATUS"] for row in body)
 
 
 @pytest.mark.parametrize(
@@ -193,7 +202,6 @@ def test_given_group_by_status_in_config_when_a_flag_says_none_then_the_flag_win
     [
         ({"group_by": "colour"}, [], "group_by"),
         ({"sort_by": ["size"]}, [], "sort_by"),
-        ({"show_all": "yes"}, [], "show_all"),
         ({"order": "name"}, [], "order"),
         ({"pair_host": "host-b"}, [], "pair_host was renamed to group_host"),
         ({"scope": "pair"}, [], "scope must be one of"),
@@ -212,12 +220,12 @@ def test_given_an_invalid_view_setting_when_listed_then_it_is_refused_naming_the
 
 def test_given_a_fixed_registry_when_listed_as_json_then_records_keep_their_shape_and_order(host):
     cfg, _ = host
-    cfg["sessions_list"] = {"show_all": False, "scope": "fleet", "sort_by": ["name"]}
+    cfg["sessions_list"] = {"scope": "fleet", "sort_by": ["name"]}
     doc = json.loads(_run("sessions", "list", "-j"))
 
     assert doc == [
         {
-            "name": "c-myproject-eve",
+            "name": "c-myproject-4",
             "run_state": "exited",
             "cause": "manual_exit",
             "changed_at": "2026-01-03T00:00:00Z",
@@ -225,7 +233,7 @@ def test_given_a_fixed_registry_when_listed_as_json_then_records_keep_their_shap
             "earlier_boot_gone": False,
         },
         {
-            "name": "c-myproject-bob",
+            "name": "c-myproject-3",
             "run_state": "running",
             "cause": "",
             "changed_at": "2026-01-01T00:00:00Z",
@@ -233,7 +241,7 @@ def test_given_a_fixed_registry_when_listed_as_json_then_records_keep_their_shap
             "earlier_boot_gone": False,
         },
         {
-            "name": "c-myproject-amy",
+            "name": "c-myproject-2",
             "run_state": "unknown",
             "cause": "",
             "changed_at": "2026-01-02T03:04:05Z",
@@ -241,7 +249,7 @@ def test_given_a_fixed_registry_when_listed_as_json_then_records_keep_their_shap
             "earlier_boot_gone": False,
         },
         {
-            "name": "c-myproject-ada",
+            "name": "c-myproject-1",
             "run_state": "running",
             "cause": "",
             "changed_at": "2026-01-02T00:00:00Z",
@@ -253,28 +261,63 @@ def test_given_a_fixed_registry_when_listed_as_json_then_records_keep_their_shap
     assert refused.exit_code == 2
 
 
-def test_given_group_settings_when_listed_then_the_members_running_rows_follow_this_hosts(published):
+def test_given_group_settings_when_listed_then_the_members_rows_follow_this_hosts(published):
     published["sessions_list"] = {"scope": "group", "group_host": "host-b"}
     out = _run("sessions", "list", "-S", "group")
     _, body = _table(out)
 
     assert [row["HOST"] for row in body if row["HOST"]] == [LOCAL, "host-b"]
-    assert "c-webapp-kim" in out and "c-webapp-lou" not in out and "c-myapp-max" not in out
+    assert "c-webapp-1" in out and "c-webapp-2" in out and "c-myapp-1" not in out
     assert "host-b: published snapshot from 2026-01-04T00:00:00Z" in out
     assert _run("sessions", "list") == out
+
+
+@pytest.mark.parametrize(
+    "published",
+    [
+        {
+            "host-b": {"c-session-1": "running", "cx-session-2": "running", "g-session-3": "running"},
+            "host-c": {"p-session-4": "running", "c-session-5": "exited"},
+        }
+    ],
+    indirect=True,
+)
+def test_given_remote_launch_records_when_listed_then_all_running_peer_sessions_appear_under_their_hosts(
+    published, host
+):
+    published["machine"]["session_group_members"] = [LOCAL, "host-b", "host-c"]
+    _, write = host
+    write(
+        _record("c-session-0", "running"),
+        _record("c-session-1", "exited") | {"kind": "remote", "remote": {"alias": "host-b", "session": "c-session-1"}},
+        _record("cx-session-2", "unknown")
+        | {"kind": "remote", "remote": {"alias": "host-b", "session": "cx-session-2"}},
+        _record("p-session-4", "exited") | {"kind": "remote", "remote": {"alias": "host-c", "session": "p-session-4"}},
+    )
+
+    _, body = _table(_run("sessions", "list"))
+
+    assert [(row["HOST"], row["SESSION"], row["STATUS"]) for row in body] == [
+        (LOCAL, "c-session-0", "running"),
+        ("host-b", "c-session-1", "running"),
+        ("", "cx-session-2", "running"),
+        ("", "g-session-3", "running"),
+        ("host-c", "p-session-4", "running"),
+        ("", "c-session-5", "exited"),
+    ]
 
 
 def test_given_a_legacy_remote_alias_equal_to_the_host_id_when_listed_then_its_rows_appear(published):
     published["remote"] = {"default": "host-b", "machines": {"host-b": {"host": "192.0.2.10"}}}
     out = _run("sessions")
 
-    assert "c-webapp-kim" in out and "c-myapp-max" not in out
+    assert "c-webapp-1" in out and "c-myapp-1" not in out
 
 
 def test_given_a_remote_alias_distinct_from_the_host_id_when_listed_then_the_id_selects_the_snapshot(published):
     published["remote"] = {"default": "server", "machines": {"server": {"host": "192.0.2.10", "host_id": "host-b"}}}
 
-    assert "c-webapp-kim" in _run("sessions", "list")
+    assert "c-webapp-1" in _run("sessions", "list")
 
 
 def test_given_a_remote_group_member_without_an_outbound_target_when_listed_then_the_other_member_appears(published):
@@ -340,7 +383,7 @@ def test_given_a_configured_scope_the_profile_narrows_when_listed_then_one_line_
 
     out = _run("sessions", "list", *args)
 
-    assert "c-myproject-ada" in out
+    assert "c-myproject-1" in out
     assert out.count(note) == 1
 
 
@@ -357,10 +400,32 @@ def test_given_a_group_member_without_a_snapshot_when_listed_then_available_rows
 
     out = _run("sessions", "list")
 
-    assert "c-webapp-kim" in out
+    assert "c-webapp-1" in out
     assert "host-d: published snapshot from" in out
     assert "host-e: no readable session snapshot was published. Run `ai sessions publish` on host-e" in out
     assert "server: no snapshot matches this remote alias. Set [remote.machines.<alias>] host_id" in out
+
+
+def test_given_three_members_with_a_former_id_when_listed_then_peer_rows_and_one_missing_note_appear(
+    published, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    artifact = artifact_path(tmp_path)
+    artifact.parent.mkdir()
+    artifact.write_text(
+        json.dumps({"machines": {host: {} for host in (LOCAL, "host-b", "host-e")}, "aliases": {"host-old": "host-b"}}),
+        encoding="utf-8",
+    )
+    published["machine"]["session_group_members"] = [LOCAL, "host-old", "host-e"]
+
+    out = _run("sessions", "list")
+
+    assert "c-myproject-3" in out
+    assert "c-webapp-1" in out
+    assert "c-myapp-1" not in out
+    assert "host-old:" not in out
+    assert out.count("host-e: no readable session snapshot was published.") == 1
 
 
 @pytest.mark.parametrize("profile_class", ["work", "client", ""])
@@ -372,8 +437,8 @@ def test_given_a_host_only_profile_when_fleet_is_requested_then_only_local_rows_
 
     for args in ([], ["-S", "fleet"]):
         out = _run("sessions", "list", *args)
-        assert "c-myproject-ada" in out
-        assert "c-webapp-kim" not in out and "c-myapp-max" not in out
+        assert "c-myproject-1" in out
+        assert "c-webapp-1" not in out and "c-myapp-1" not in out
     repo = published["session_relaunch"]["publish"]["repo"]
     assert not _git(repo, "for-each-ref", "refs/session-state/")
 
@@ -384,12 +449,12 @@ def test_given_two_personal_group_members_when_each_lists_then_both_see_only_the
     first = _run("sessions", "list", "-S", "group")
     published["machine"]["host_id"] = "host-b"
     _, write = host
-    write(_record("c-webapp-kim", "running") | {"owning_host": "host-b"})
+    write(_record("c-webapp-1", "running") | {"owning_host": "host-b"})
     second = _run("sessions", "list", "-S", "group")
 
-    assert "c-myproject-bob" in first and "c-webapp-kim" in first
-    assert "c-myproject-bob" in second and "c-webapp-kim" in second
-    assert "c-myapp-max" not in first and "c-myapp-max" not in second
+    assert "c-myproject-3" in first and "c-webapp-1" in first
+    assert "c-myproject-3" in second and "c-webapp-1" in second
+    assert "c-myapp-1" not in first and "c-myapp-1" not in second
     assert "host-b: published snapshot from" in first and f"{LOCAL}: published snapshot from" in second
 
 
@@ -398,11 +463,11 @@ def test_given_a_personal_profile_when_its_scope_is_restricted_then_the_next_lis
     published["sessions_list"] = {"scope": "fleet", "group_host": "host-c"}
 
     default = _run("sessions", "list")
-    assert "c-webapp-kim" in default and "c-myapp-max" not in default
+    assert "c-webapp-1" in default and "c-myapp-1" not in default
 
     published["machine"]["sessions_list_scope"] = "host"
     restricted = _run("sessions", "list", "-S", "fleet")
-    assert "c-myproject-ada" in restricted and "c-webapp-kim" not in restricted
+    assert "c-myproject-1" in restricted and "c-webapp-1" not in restricted
 
 
 def test_given_published_hosts_when_listed_with_fleet_scope_then_every_host_is_a_group(published):
@@ -411,7 +476,7 @@ def test_given_published_hosts_when_listed_with_fleet_scope_then_every_host_is_a
     _, body = _table(out)
 
     assert [row["HOST"] for row in body if row["HOST"]] == [LOCAL, "host-b", "host-c"]
-    assert "c-webapp-lou" in out and "c-myapp-max" in out
+    assert "c-webapp-2" in out and "c-myapp-1" in out
 
 
 def test_given_no_publication_repo_when_listed_with_fleet_scope_then_this_host_shows_and_the_reason_prints(host):
@@ -419,23 +484,136 @@ def test_given_no_publication_repo_when_listed_with_fleet_scope_then_this_host_s
     cfg["machine"]["sessions_list_scope"] = "fleet"
     out = _run("sessions", "list", "-S", "fleet")
 
-    assert "c-myproject-ada" in out
+    assert "c-myproject-1" in out
     assert "no publication repo is configured" in out
 
 
 def test_given_no_group_configured_when_bare_ai_sessions_runs_then_this_host_shows_with_config_guidance(host):
     out = _run("sessions")
 
-    assert "c-myproject-ada" in out
+    assert "c-myproject-1" in out
     assert "Set [machine] session_group_members on each group host" in out
 
 
-def test_given_no_running_sessions_when_listed_then_it_says_so_and_points_at_all(host):
-    _, write = host
-    write(_record("c-myproject-eve", "exited"))
+def test_given_no_running_sessions_when_listed_with_an_active_filter_then_it_says_so_and_points_at_all(host):
+    cfg, write = host
+    cfg["sessions_list"] = {"filter": "status = 'active'"}
+    write(_record("c-myproject-4", "exited"))
     out = _run("sessions", "list", "-S", "host")
 
-    assert "no running sessions recorded; -a/--all shows every row" in out
+    assert "no sessions match the filters; -a/--all drops the [sessions_list] filter" in out
+    assert "c-myproject-4" in _run("sessions", "list", "-S", "host", "-a")
+
+
+@pytest.fixture
+def configured_fleet(published, tmp_path, monkeypatch):
+    """Use real config and machine registry files with the publication fixture."""
+    monkeypatch.setattr("ai_cli.config.load_config", load_config)
+    monkeypatch.delenv("AI_HOST", raising=False)
+    config_home = tmp_path / "config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    monkeypatch.setenv("APPDATA", str(config_home))
+    monkeypatch.setenv("PROJECTS_DIR", str(tmp_path))
+    config = config_home / "ai-cli-utils" / "config.toml"
+    config.parent.mkdir(parents=True)
+    repo = Path(published["session_relaunch"]["publish"]["repo"])
+    config.write_text(
+        '[machine]\nhost_id = "host-a"\nos_type = "linux"\nprofile_class = "personal"\n'
+        'sessions_list_scope = "fleet"\nsession_group_members = ["host-a", "host-b"]\n'
+        f"[session_relaunch.publish]\nrepo = {json.dumps(repo.as_posix())}\n",
+        encoding="utf-8",
+    )
+    artifact = config_home / "ai-fleet" / "machines.json"
+    artifact.parent.mkdir()
+    artifact.write_text(json.dumps({"machines": {"host-b": {}, "host-c": {}}}), encoding="utf-8")
+    return repo
+
+
+def test_given_unregistered_configured_host_when_listed_then_its_id_and_one_warning_appear(configured_fleet):
+    out = _run("sessions", "list", "-S", "host")
+
+    assert _table(out)[1][0]["HOST"] == "host-a"
+    assert out.count("does not name") == 1
+    assert "Register it or update [machine] host_id" in out
+
+
+def test_given_own_snapshot_when_listed_then_each_session_keeps_its_local_state(configured_fleet):
+    out = _run("sessions", "list", "-S", "fleet")
+    listed = [line for line in out.splitlines() if "c-myproject-3" in line]
+
+    assert len(listed) == 1
+    assert "2026-01-01T00:00:00Z" in listed[0]
+    assert "host-a: published snapshot from" not in out
+
+
+def test_given_an_old_peer_snapshot_when_listed_then_the_footer_reports_its_age_and_staleness(configured_fleet):
+    out = _run("sessions", "list")
+    footer = next(line for line in out.splitlines() if "host-b: published snapshot from" in line)
+
+    assert re.search(r"\([1-9]\d* days old; stale\)", footer)
+    assert "c-webapp-1" in out
+
+
+def test_given_canonical_sessions_without_runtime_rows_when_listed_then_both_hosts_appear(configured_fleet, tmp_path):
+    repo = configured_fleet
+    policy = repo / name_registry.POLICY_MARKER
+    policy.parent.mkdir()
+    ref = "refs/heads/session-names"
+    policy.write_text(f'registry_ref = "{ref}"\n', encoding="utf-8")
+    remote = repo.parent / "remote.git"
+    publisher = publish.Publisher(
+        {
+            "repo": str(remote),
+            "remote": "origin",
+            "ref_prefix": "refs/heads/",
+            "host": "session-names",
+            "debounce_seconds": 600,
+        }
+    )
+    entries = {}
+    for token, machine in (("session-1", "host-a"), ("session-2", "host-c"), ("3", "host-a")):
+        row = {
+            "kind": "session",
+            "title": f"myproject-{token}",
+            "machine": machine,
+            "client": "claude-code",
+        }
+        entries[name_registry.row_path(token)] = publisher.git("hash-object", "-w", "--stdin", stdin=json.dumps(row))
+    tree = publisher.tree(entries)
+    commit = publisher.git("commit-tree", tree, "-m", "Register test sessions")
+    publisher.git("update-ref", ref, commit)
+    register_canonical_worktree(tmp_path / "worktree", engine="c", session_name="c-myproject-6")
+
+    default = _run("sessions", "list", "-S", "fleet")
+    assert "c-myproject-session-1" in default and "c-myproject-session-2" in default
+    out = _run("sessions", "list", "-S", "fleet", "--all")
+    rows = {row["SESSION"]: row for row in _table(out)[1]}
+
+    assert rows["c-myproject-session-1"]["STATUS"] == "stopped"
+    assert rows["c-myproject-session-2"]["STATUS"] == "remote"
+    assert rows["c-myproject-6"]["STATUS"] == "stopped"
+    assert out.count("c-myproject-3") == 1
+    assert rows["c-myproject-3"]["STATUS"] == "running"
+
+
+def test_given_an_unreadable_catalog_when_all_is_requested_then_live_rows_and_a_warning_remain(configured_fleet):
+    policy = configured_fleet / name_registry.POLICY_MARKER
+    policy.parent.mkdir()
+    policy.write_text("[invalid", encoding="utf-8")
+
+    out = _run("sessions", "list", "-a")
+
+    assert "c-myproject-1" in out
+    assert "canonical session names could not be read" in out
+
+
+def test_given_an_invalid_worktree_registry_when_all_is_requested_then_live_rows_and_a_warning_remain(configured_fleet):
+    get_canonical_worktree_registry_path().write_text("{}", encoding="utf-8")
+
+    out = _run("sessions", "list", "-a")
+
+    assert "c-myproject-1" in out
+    assert "canonical worktree registry could not be read" in out
 
 
 def test_given_the_shipped_defaults_when_compared_then_reference_template_and_built_in_values_agree():

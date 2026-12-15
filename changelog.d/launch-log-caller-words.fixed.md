@@ -1,0 +1,1 @@
+- A launch log header no longer copies a parent shell's `-c` script text or an argv assignment: the parent's argv words stop at the first word holding whitespace or `=`, so a header for a launch started by `bash -c "<script>"` reads `bash -c`.

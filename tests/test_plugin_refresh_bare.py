@@ -12,7 +12,7 @@ from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_bare_worktree import _launch_kwargs
 
 from ai_cli import config
-from ai_cli.main import _do_session_launch
+from ai_cli.session_launch.launch import _do_session_launch
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -76,7 +76,7 @@ def test_given_configured_plugin_when_bare_launcher_hands_off_then_refreshed_ver
 
     with (
         patch("ai_cli.main.os.execvp", side_effect=handoff),
-        patch("ai_cli.main._pty_handoff", return_value=handoff),
+        patch("ai_cli.session_launch.terminal._pty_handoff", return_value=handoff),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
@@ -89,7 +89,7 @@ def test_given_configured_plugin_when_bare_launcher_hands_off_then_refreshed_ver
 
 def test_given_failed_commands_when_bare_refresh_runs_then_warnings_are_emitted_without_blocking(monkeypatch, capsys):
     from ai_cli import plugin_refresh
-    from ai_cli.main import _refresh_claude_plugins
+    from ai_cli.session_launch.terminal import _refresh_claude_plugins
 
     monkeypatch.setattr(plugin_refresh.shutil, "which", lambda _: "claude")
     monkeypatch.setattr(config, "load_config", lambda **_: {"launch": {"refresh_plugins": [PLUGIN]}})

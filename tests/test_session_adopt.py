@@ -21,14 +21,17 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
 
 import psutil
 import pytest
+from cc_worktree_replay import cc_relocation_on_exit, worktree_state_record
 from conftest import run_cli
 from process_ownership import reap, spawn_owned_python, spawn_owned_sleeper
 
@@ -464,7 +467,7 @@ def test_live_sessions_given_an_unreadable_proc_when_scanned_then_the_session_co
 
 def test_record_liveness_given_an_unreadable_proc_when_classified_then_never_gone(world, unreadable_proc):
     """``gone`` authorises pruning the record, so an unreadable probe must never produce it."""
-    from ai_cli.main import _cc_record_liveness
+    from ai_cli.session_launch.claude_resume import _cc_record_liveness
 
     assert _cc_record_liveness({"pid": 4242, "procStart": 1}, unreadable_proc) != "gone"
 
@@ -1395,6 +1398,32 @@ def test_cli_given_a_dry_run_when_invoked_then_reports_the_plan_and_exits_zero(c
     code, out, err = run_cli(["ai", "adopt-session", "myrepo-tst-2", "-n"])
     assert code == 0
     assert "Would adopt myrepo-tst-2" in out
+    assert "resume:" not in out
+
+
+def test_cli_given_dry_run_with_resume_artifacts_when_invoked_then_lists_move_conflict_and_stale_lock(
+    cli_world, monkeypatch
+):
+    wt = cli_world["repo"] / ".worktrees" / "myrepo-tst-2"
+    _write_transcript(cc_project_dir(wt, cli_world["home"]), OTHER_UUID, "myrepo-tst-2", wt)
+    _add_worktree(cli_world["repo"], "myrepo-tst-4")
+    root = _adopt_resume_tree(cli_world["home"], "myrepo-tst-2")
+    conflict_target = root / "outbox" / "myrepo-tst-4.md"
+    conflict_target.write_text("existing\n", encoding="utf-8")
+    stale_lock = root / "pollers" / f"myrepo-tst-2__{ATTEMPT}.lock"
+    stale_lock.write_text("", encoding="utf-8")
+    monkeypatch.setattr("ai_cli.session_adopt._lock_state", lambda *_args, **_kwargs: "stale")
+
+    code, out, err = run_cli(["ai", "adopt-session", "myrepo-tst-2", "-c", "retitle", "-I", "4", "-n"])
+
+    assert code == 0, err
+    assert "resume: 5 artifact(s)" in out
+    assert "history/myrepo-tst-2.jsonl -> myrepo-tst-4.jsonl" in out
+    assert "outbox/myrepo-tst-2.md -> myrepo-tst-4.md SKIPPED (target exists)" in out
+    assert f"pollers/myrepo-tst-2__{ATTEMPT}.lock removed (lock, no live holder)" in out
+    assert (root / "history" / "myrepo-tst-2.jsonl").exists()
+    assert not (root / "history" / "myrepo-tst-4.jsonl").exists()
+    assert stale_lock.exists()
 
 
 def test_cli_given_an_adoption_when_confirmed_then_reports_the_resolve_probe(cli_world):
@@ -1444,6 +1473,50 @@ def test_cli_given_no_name_and_no_all_flag_when_invoked_then_refused(cli_world):
     code, out, err = run_cli(["ai", "adopt-session"])
     assert code == 1
     assert "NAME is required" in err
+
+
+def test_cli_given_session_ran_in_worktree_when_adopted_without_source_flag_then_auto_detects_worktree_slug(cli_world):
+    wt = cli_world["repo"] / ".claude" / "worktrees" / "feature-a"
+    _git("worktree", "add", "-q", "-b", "wt-feature-a", str(wt), "origin/main", cwd=cli_world["repo"])
+    wt_slug_dir = cc_project_dir(wt, cli_world["home"])
+    _write_transcript(wt_slug_dir, OTHER_UUID, "myrepo-tst-7", wt)
+
+    code, out, err = run_cli(["ai", "adopt-session", "myrepo-tst-7", "-y"])
+
+    assert code == 0, err
+    assert "Adopted myrepo-tst-7" in out
+    assert probe_resolves(cli_world["repo"] / ".worktrees" / "myrepo-tst-7", "myrepo-tst-7", cli_world["home"])
+
+
+def test_cli_given_matching_title_in_two_worktrees_when_adopted_without_source_then_refuses_listing_both(cli_world):
+    wt_a = cli_world["repo"] / ".claude" / "worktrees" / "feature-a"
+    wt_b = cli_world["repo"] / ".claude" / "worktrees" / "feature-b"
+    _git("worktree", "add", "-q", "-b", "wt-feature-a", str(wt_a), "origin/main", cwd=cli_world["repo"])
+    _git("worktree", "add", "-q", "-b", "wt-feature-b", str(wt_b), "origin/main", cwd=cli_world["repo"])
+    _write_transcript(cc_project_dir(wt_a, cli_world["home"]), OTHER_UUID, "myrepo-tst-7", wt_a)
+    _write_transcript(
+        cc_project_dir(wt_b, cli_world["home"]), "cccccccc-0000-4000-8000-000000000003", "myrepo-tst-7", wt_b
+    )
+
+    code, _out, err = run_cli(["ai", "adopt-session", "myrepo-tst-7", "-y"])
+
+    assert code == 1
+    assert "multiple worktrees" in err
+    assert str(wt_a.resolve()) in err
+    assert str(wt_b.resolve()) in err
+    assert "-s/--source" in err
+
+
+def test_cli_given_wrong_title_in_source_dir_when_adopted_then_error_lists_available_titles(cli_world):
+    wt = cli_world["repo"] / ".claude" / "worktrees" / "feature-a"
+    _git("worktree", "add", "-q", "-b", "wt-feature-a", str(wt), "origin/main", cwd=cli_world["repo"])
+    _write_transcript(cc_project_dir(wt, cli_world["home"]), OTHER_UUID, "actual-title", wt)
+
+    code, _out, err = run_cli(["ai", "adopt-session", "wrong-title", "-s", str(wt), "-y"])
+
+    assert code == 1
+    assert "found titles: 'actual-title'" in err
+    assert "-t/--transcript" in err
 
 
 @pytest.fixture
@@ -1574,24 +1647,6 @@ def test_cli_given_every_option_when_help_requested_then_each_has_a_short_and_lo
 # alone; adoption-only coverage is precisely what let the defect ship.
 
 
-def _worktree_state_record(uuid: str, original_cwd: Path, worktree_path: Path) -> str:
-    """A ``worktree-state`` record shaped as Claude Code writes one."""
-    return _record(
-        type="worktree-state",
-        worktreeSession={
-            "originalCwd": str(original_cwd),
-            "preEnterOriginalCwd": str(original_cwd),
-            "worktreePath": str(worktree_path),
-            "worktreeName": worktree_path.name,
-            "worktreeBranch": f"worktree-{worktree_path.name}",
-            "originalBranch": "main",
-            "originalHeadCommit": "0" * 40,
-            "sessionId": uuid,
-        },
-        sessionId=uuid,
-    )
-
-
 def _write_worktree_transcript(project_dir: Path, uuid: str, title: str, cwd: Path) -> Path:
     """A transcript that entered a since-deleted agent worktree mid-session.
 
@@ -1604,7 +1659,7 @@ def _write_worktree_transcript(project_dir: Path, uuid: str, title: str, cwd: Pa
     lines = [
         _record(type="user", sessionId=uuid, cwd=str(cwd), customTitle=title),
         _record(type="assistant", sessionId=uuid, cwd=str(cwd), customTitle=title),
-        _worktree_state_record(uuid, cwd, stale_worktree),
+        worktree_state_record(uuid, cwd, stale_worktree),
         _record(type="relocated", relocatedCwd=str(stale_worktree), sessionId=uuid),
         _record(type="assistant", sessionId=uuid, cwd=str(stale_worktree)),
         _record(type="relocated", relocatedCwd=str(cwd), sessionId=uuid),
@@ -1612,41 +1667,6 @@ def _write_worktree_transcript(project_dir: Path, uuid: str, title: str, cwd: Pa
     path = project_dir / f"{uuid}.jsonl"
     path.write_text("\n".join(lines) + "\n")
     return path
-
-
-def _cc_relocation_on_exit(transcript: Path, home: Path) -> Path:
-    """Replay Claude Code's relocate-on-worktree-exit against a transcript.
-
-    Faithful to the real client's observed behaviour, confirmed empirically
-    against it before this was written: the *last* ``worktree-state`` record
-    decides. A non-null ``worktreeSession`` means a binding is restored on
-    resume, and leaving that worktree renames the transcript into the project
-    directory of the recorded original cwd. A null one means no worktree session
-    is active, so nothing is renamed.
-
-    Returns the transcript's path afterwards — unchanged when no relocation is
-    due, which is what the fix must produce.
-    """
-    binding = None
-    for raw in transcript.read_text(encoding="utf-8").splitlines():
-        if not raw.strip():
-            continue
-        try:
-            record = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            continue
-        if isinstance(record, dict) and record.get("type") == "worktree-state":
-            binding = record.get("worktreeSession")
-    if not isinstance(binding, dict):
-        return transcript
-    target = binding.get("preEnterOriginalCwd") or binding.get("originalCwd")
-    if not target:
-        return transcript
-    dest_dir = cc_project_dir(Path(target), home)
-    dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    dest = dest_dir / transcript.name
-    transcript.replace(dest)
-    return dest
 
 
 @pytest.fixture
@@ -1669,7 +1689,7 @@ def test_relocation_replay_given_an_unadopted_worktree_transcript_when_resumed_t
     slot_dir = cc_project_dir(existing_worktree, home)
     planted = _write_worktree_transcript(slot_dir, UUID, "myrepo-tst-2", worktree_world["repo"])
 
-    after = _cc_relocation_on_exit(planted, home)
+    after = cc_relocation_on_exit(planted, home)
 
     assert after != planted
     assert after.parent == cc_project_dir(worktree_world["repo"], home)
@@ -1701,7 +1721,7 @@ def test_adopt_given_a_worktree_state_session_when_resumed_after_adoption_then_t
     home = worktree_world["home"]
     adopted = adopt().migration.dest_jsonl
 
-    after = _cc_relocation_on_exit(adopted, home)
+    after = cc_relocation_on_exit(adopted, home)
 
     assert after == adopted
     assert adopted.is_file()
@@ -1717,7 +1737,7 @@ def test_adopt_given_a_worktree_state_session_when_resumed_twice_then_it_stays_i
     adopted = adopt().migration.dest_jsonl
 
     for _ in range(2):
-        assert _cc_relocation_on_exit(adopted, home) == adopted
+        assert cc_relocation_on_exit(adopted, home) == adopted
         assert probe_resolves(existing_worktree, "myrepo-tst-2", home) == adopted
 
 
@@ -1739,12 +1759,16 @@ def test_adopt_given_a_worktree_state_session_when_adopted_then_the_conversation
 
 
 def test_neutralise_given_a_transcript_without_worktree_state_when_called_then_nothing_changes(world):
-    """A session that never entered a worktree is left byte-identical."""
+    """A session that never entered a worktree is not rewritten, not even to a temp file."""
     path = world["src_dir"] / f"{UUID}.jsonl"
     before = path.read_bytes()
+    identity = (path.stat().st_ino, path.stat().st_mtime_ns)
+    listing = sorted(path.parent.iterdir())
 
     assert neutralise_worktree_state(path, world["repo"] / ".worktrees" / "myrepo-tst-2") == 0
     assert path.read_bytes() == before
+    assert (path.stat().st_ino, path.stat().st_mtime_ns) == identity, "a no-op must not replace the file"
+    assert sorted(path.parent.iterdir()) == listing
 
 
 def test_neutralise_given_an_unparseable_line_when_called_then_it_survives_byte_identical(world):
@@ -1752,7 +1776,7 @@ def test_neutralise_given_an_unparseable_line_when_called_then_it_survives_byte_
     slot = world["repo"] / ".worktrees" / "myrepo-tst-2"
     path = world["src_dir"] / "broken.jsonl"
     path.write_text(
-        "not json at all\n" + _worktree_state_record(UUID, world["repo"], world["repo"] / "wt") + "\n",
+        "not json at all\n" + worktree_state_record(UUID, world["repo"], world["repo"] / "wt") + "\n",
         encoding="utf-8",
     )
 
@@ -2012,6 +2036,56 @@ def test_migrate_given_a_lock_whose_holder_cannot_be_probed_when_migrated_then_i
     assert lock.exists()
     assert not (resume_tree / "pollers" / f"{NEW_KEY}__{ATTEMPT}.lock").exists()
     assert [m.action for m in moves if m.source == lock] == ["unprovable-lock"]
+
+
+posix_lsof = pytest.mark.skipif(sys.platform == "win32", reason="lsof probes POSIX hosts only")
+
+
+def _attempt_locks(resume_tree, count):
+    locks = [resume_tree / "attempts" / f"{OLD_KEY}-{n:032x}.lock" for n in range(count)]
+    for lock in locks:
+        lock.write_text("", encoding="utf-8")
+    return locks
+
+
+@posix_lsof
+def test_migrate_given_many_locks_and_lsof_on_path_when_migrated_then_one_lsof_run_classifies_them_all(
+    resume_tree, tmp_path, monkeypatch
+):
+    """One lsof per lock cost minutes per plan for a session with hundreds of locks."""
+    locks = _attempt_locks(resume_tree, 3)
+    held = locks[1]
+    calls = tmp_path / "lsof-calls.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "lsof"
+    fake.write_text(
+        f'#!/bin/sh\necho "$*" >> "{calls}"\nprintf "p4242\\nf3\\nn%s\\n" "{os.path.realpath(held)}"\nexit 1\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
+
+    assert len(calls.read_text(encoding="utf-8").splitlines()) == 1
+    actions = {m.source: m.action for m in moves if m.source.suffix == ".lock"}
+    assert actions == {locks[0]: "remove-stale-lock", held: "move", locks[2]: "remove-stale-lock"}
+    assert (resume_tree / "attempts" / f"{NEW_KEY}{held.name[len(OLD_KEY) :]}").exists()
+    assert not locks[0].exists() and not locks[2].exists()
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="needs a real lsof")
+def test_migrate_given_a_lock_this_process_holds_open_when_migrated_with_real_lsof_then_only_it_follows_the_new_key(
+    resume_tree,
+):
+    """The batched probe against the real lsof: an open handle is a holder, an unopened lock is stale."""
+    locks = _attempt_locks(resume_tree, 2)
+    with locks[0].open("r", encoding="utf-8"):
+        moves = migrate_resume_artifacts(OLD_KEY, NEW_KEY, resume_root=resume_tree)
+
+    actions = {m.source: m.action for m in moves if m.source.suffix == ".lock"}
+    assert actions == {locks[0]: "move", locks[1]: "remove-stale-lock"}
 
 
 def _fake_proc(tmp_path, *, nspid="4242", locks=""):
@@ -2348,11 +2422,12 @@ def test_adopt_given_uuid_keyed_artifacts_when_adopted_then_they_move_to_the_nam
 
 
 def test_adopt_given_two_earlier_names_sharing_a_filename_when_dry_run_then_the_second_is_a_conflict(world, adopt):
-    """A dry run must predict what the real run does, including the collision between two old keys.
+    """A dry run must predict what the real run does, including collisions between two old keys.
 
     Nothing moves during a dry run, so without tracking claims the second key would
     not see the destination the first already planned and both would report as
-    moves — while a real run performs one move and one conflict.
+    moves — while a real run performs one move, one concat for the append-only
+    history series, and conflicts for the non-append-only artifacts.
     """
     _give_transcript_a_naming_history(world, "myrepo-tst-7", "myrepo-tst-8")
     _adopt_resume_tree(world["home"], "myrepo-tst-7")
@@ -2362,7 +2437,129 @@ def test_adopt_given_two_earlier_names_sharing_a_filename_when_dry_run_then_the_
 
     actions = Counter(m.action for m in result.resume_moves)
     assert actions["move"] == 4, actions
-    assert actions["conflict"] == 4, actions
+    assert actions["concat"] == 1, actions
+    assert actions["conflict"] == 3, actions
+
+
+def test_migrate_given_append_only_series_under_both_keys_when_migrated_then_concatenated_with_target_last(
+    migrate, resume_tree
+):
+    """Append-only history and log series concatenate on conflict instead of skipping."""
+    old_hist = resume_tree / "history" / f"{OLD_KEY}.jsonl"
+    new_hist = resume_tree / "history" / f"{NEW_KEY}.jsonl"
+    old_hist.write_text('{"seq":1}', encoding="utf-8")
+    new_hist.write_text('{"seq":2}\n', encoding="utf-8")
+
+    old_log = resume_tree / "logs" / f"{OLD_KEY}.log"
+    new_log = resume_tree / "logs" / f"{NEW_KEY}.log"
+    old_log.write_text("earlier stage\n", encoding="utf-8")
+    new_log.write_text("current stage\n", encoding="utf-8")
+
+    preview = migrate(dry_run=True)
+    preview_concats = [m for m in preview if m.action == "concat"]
+    assert {m.source.name for m in preview_concats} == {old_hist.name, old_log.name}
+    assert all("concatenated (append-only series)" in m.describe() for m in preview_concats)
+    assert old_hist.exists() and new_hist.read_text(encoding="utf-8") == '{"seq":2}\n'
+
+    moves = migrate()
+    concats = [m for m in moves if m.action == "concat"]
+    assert {m.source.name for m in concats} == {old_hist.name, old_log.name}
+    assert not old_hist.exists() and not old_log.exists()
+    assert new_hist.read_text(encoding="utf-8") == '{"seq":1}\n{"seq":2}\n'
+    assert new_log.read_text(encoding="utf-8") == "earlier stage\ncurrent stage\n"
+
+
+@pytest.mark.parametrize(
+    ("old_text", "new_text", "expected"),
+    [
+        ("", '{"seq":2}\n', '{"seq":2}\n'),
+        ('{"seq":1}\n', "", '{"seq":1}\n'),
+    ],
+    ids=["empty-source", "empty-target"],
+)
+def test_migrate_given_empty_series_side_when_concatenated_then_no_spurious_blank_line(
+    migrate, resume_tree, old_text, new_text, expected
+):
+    old_hist = resume_tree / "history" / f"{OLD_KEY}.jsonl"
+    new_hist = resume_tree / "history" / f"{NEW_KEY}.jsonl"
+    old_hist.write_text(old_text, encoding="utf-8")
+    new_hist.write_text(new_text, encoding="utf-8")
+
+    moves = migrate()
+
+    assert [m.action for m in moves if m.source == old_hist] == ["concat"]
+    assert not old_hist.exists()
+    assert new_hist.read_text(encoding="utf-8") == expected
+
+
+def _symlinks_supported() -> bool:
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            (Path(scratch) / "link").symlink_to(Path(scratch))
+        except OSError:
+            return False
+    return True
+
+
+needs_symlinks = pytest.mark.skipif(not _symlinks_supported(), reason="this host cannot create symlinks")
+
+
+@needs_symlinks
+def test_migrate_given_symlink_series_target_when_migrated_then_conflicts_instead_of_overwriting(
+    migrate, resume_tree, tmp_path
+):
+    """Fail closed when either side of a colliding series is a symlink."""
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text('{"outside":true}\n', encoding="utf-8")
+    new_hist = resume_tree / "history" / f"{NEW_KEY}.jsonl"
+    new_hist.symlink_to(outside)
+
+    moves = migrate()
+
+    assert [m.action for m in moves if m.source == resume_tree / "history" / f"{OLD_KEY}.jsonl"] == ["conflict"]
+    assert (resume_tree / "history" / f"{OLD_KEY}.jsonl").exists()
+    assert outside.read_text(encoding="utf-8") == '{"outside":true}\n'
+
+
+def test_adopt_given_two_earlier_names_and_current_series_when_adopted_then_concatenated_in_order(world, adopt):
+    """Multiple earlier keys plus an existing target concatenate chronologically and match dry-run."""
+    first, second, current = "myrepo-tst-7", "myrepo-tst-8", "myrepo-tst-2"
+    _give_transcript_a_naming_history(world, first, second)
+    history = world["home"] / "resume" / "history"
+    history.mkdir(parents=True)
+    (history / f"{first}.jsonl").write_text('{"step":1}\n', encoding="utf-8")
+    (history / f"{second}.jsonl").write_text('{"step":2}\n', encoding="utf-8")
+    (history / f"{current}.jsonl").write_text('{"step":3}\n', encoding="utf-8")
+
+    preview = adopt(dry_run=True)
+    result = adopt()
+
+    plan = [(m.source.name, m.action) for m in preview.resume_moves]
+    assert plan == [(f"{first}.jsonl", "concat"), (f"{second}.jsonl", "concat")]
+    assert [(m.source.name, m.action) for m in result.resume_moves] == plan
+    assert sorted(p.name for p in history.iterdir()) == [f"{current}.jsonl"]
+    assert (history / f"{current}.jsonl").read_text(encoding="utf-8") == '{"step":1}\n{"step":2}\n{"step":3}\n'
+    assert not any("NOT re-keyed" in w for w in result.warnings)
+
+
+def test_adopt_given_two_earlier_names_without_current_series_when_adopted_then_second_appends_to_first(world, adopt):
+    """When target did not pre-exist, earlier keys land in chronological order (first then second)."""
+    first, second, current = "myrepo-tst-7", "myrepo-tst-8", "myrepo-tst-2"
+    _give_transcript_a_naming_history(world, first, second)
+    history = world["home"] / "resume" / "history"
+    history.mkdir(parents=True)
+    (history / f"{first}.jsonl").write_text('{"step":1}\n', encoding="utf-8")
+    (history / f"{second}.jsonl").write_text('{"step":2}\n', encoding="utf-8")
+
+    preview = adopt(dry_run=True)
+    result = adopt()
+
+    plan = [(m.source.name, m.action) for m in preview.resume_moves]
+    assert plan == [(f"{first}.jsonl", "move"), (f"{second}.jsonl", "concat")]
+    assert [(m.source.name, m.action) for m in result.resume_moves] == plan
+    assert sorted(p.name for p in history.iterdir()) == [f"{current}.jsonl"]
+    assert (history / f"{current}.jsonl").read_text(encoding="utf-8") == '{"step":1}\n{"step":2}\n'
+    assert not any("NOT re-keyed" in w for w in result.warnings)
 
 
 def test_adopt_given_two_earlier_names_each_with_a_notified_marker_when_adopted_then_the_latest_epoch_is_kept(

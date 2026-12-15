@@ -12,8 +12,10 @@ import importlib.util
 import json
 import os
 import py_compile
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -59,9 +61,20 @@ def _branch_at_main(repo: Path, branch: str) -> str:
 
 
 @pytest.fixture
-def fleet(tmp_path):
-    """Keep the synthetic agent project slugs within Claude Code's length cap."""
-    projects = tmp_path / "p"
+def fleet():
+    """Keep the synthetic agent project slugs within Claude Code's length cap.
+
+    The fleet sits in a short private directory, not under ``tmp_path``, so a long pytest
+    temp root cannot push a slug past the cap and turn an expected move into a kept dir.
+    """
+    short = Path(tempfile.mkdtemp(prefix="m", dir="/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None))
+    try:
+        yield _build_fleet(short / "p")
+    finally:
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def _build_fleet(projects: Path) -> dict:
     repo = _init(projects / "myrepo")
     slot = repo / ".worktrees" / OLD
     _git("worktree", "add", "-q", str(slot), "-b", f"wt-{OLD}", cwd=repo)
@@ -534,23 +547,82 @@ def test_given_a_landed_old_slot_in_another_repo_when_the_home_slot_is_migrated_
     assert f"leftover slot: {slot} (removed" in out
 
 
-@pytest.mark.parametrize("kind", ["uncommitted", "unlanded"])
-def test_given_an_old_slot_holding_unlanded_work_when_migrated_then_it_is_kept_named_and_exits_1(leftover, kind):
-    slot = leftover["slot"]
+def _hold_unlanded_work(slot: Path, kind: str) -> None:
     (slot / "wip.txt").write_text("not committed\n")
     if kind == "unlanded":
         _git("add", "wip.txt", cwd=slot)
         _git("commit", "-qm", "local only", cwd=slot)
+
+
+@pytest.mark.parametrize("kind", ["uncommitted", "unlanded"])
+def test_given_an_old_slot_holding_unlanded_work_when_migrated_then_it_moves_to_the_new_name(leftover, kind):
+    slot, second = leftover["slot"], leftover["second"]
+    _hold_unlanded_work(slot, kind)
+    dest = second / ".worktrees" / NEW
+    tip = _git("rev-parse", "HEAD", cwd=slot).strip()
     _live(leftover["home_slot"], name=NEW)
+
+    code, out, err = _run_in(leftover, second, "-y")
+
+    assert code == 0, out + err
+    assert not slot.exists()
+    assert (dest / "wip.txt").read_text() == "not committed\n"
+    assert _git("rev-parse", "HEAD", cwd=dest).strip() == tip
+    assert f"worktree {dest.as_posix()}\n" in _registered(second)
+    assert f"leftover slot: {slot} -> {dest}" in out
+
+
+def test_given_an_old_slot_holding_unlanded_work_when_dry_run_then_its_move_is_listed_and_nothing_changes(
+    leftover,
+):
+    _hold_unlanded_work(leftover["slot"], "unlanded")
+    _live(leftover["home_slot"], name=NEW)
+    before = snapshot_tree(leftover["projects"])
+
+    code, out, err = _run_in(leftover, leftover["second"], "-n")
+
+    assert code == 0, out + err
+    assert f"leftover slot: {leftover['slot']} -> {leftover['second'] / '.worktrees' / NEW}" in out
+    assert snapshot_tree(leftover["projects"]) == before
+
+
+def test_given_an_old_slot_holding_unlanded_work_and_a_new_name_folder_when_migrated_then_it_is_kept_and_exits_1(
+    tmp_path,
+):
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    home = _init_pushed(projects, "homerepo")
+    _git("worktree", "add", "-q", str(home / ".worktrees" / OLD), "-b", f"wt-{OLD}", cwd=home)
+    second = _init_pushed(projects, "secondrepo")
+    slot = second / ".worktrees" / OLD
+    _git("worktree", "add", "-q", "--no-track", str(slot), "-b", f"wt/{OLD}/fix-thing", "origin/main", cwd=second)
+    _hold_unlanded_work(slot, "uncommitted")
+    taken = second / ".worktrees" / NEW
+    taken.mkdir()
     before = snapshot_tree(slot)
+
+    code, out, err = _run_in({"projects": projects}, home, "-y")
+
+    assert code == 1, out + err
+    assert (home / ".worktrees" / NEW).is_dir()
+    assert snapshot_tree(slot) == before
+    assert f"leftover slot: {slot} (kept:" in out
+    assert f"{taken}, which already exists" in out
+
+
+def test_given_an_old_slot_with_its_own_venv_when_it_moves_then_the_venv_names_the_new_path(leftover):
+    slot = leftover["slot"]
+    venv = _venv_in_root(slot, ".venv", slot)
+    pth = venv / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth"
+    dest = leftover["second"] / ".worktrees" / NEW
+    _live(leftover["home_slot"], name=NEW)
 
     code, out, err = _run_in(leftover, leftover["second"], "-y")
 
-    assert code == 1, out + err
-    assert snapshot_tree(slot) == before
-    assert f"worktree {slot.as_posix()}\n" in _registered(leftover["second"])
-    assert f"leftover slot: {slot} (kept:" in out
-    assert ("untracked: wip.txt" if kind == "uncommitted" else "not in") in out + err
+    assert code == 0, out + err
+    moved = dest / ".venv" / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth"
+    assert not pth.exists()
+    assert moved.read_text(encoding="utf-8") == f"{dest}/src\n"
 
 
 def test_given_old_agent_containers_when_a_leftover_is_cleaned_then_empty_ones_go_and_files_are_carried(leftover):
@@ -582,12 +654,66 @@ def test_given_the_live_new_session_works_in_the_old_slot_when_migrated_there_th
     assert snapshot_tree(leftover["second"]) == before
 
 
+@pytest.fixture
+def stray(tmp_path):
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    home = _init_pushed(projects, "homerepo")
+    _git("worktree", "add", "-q", str(home / ".worktrees" / OLD), "-b", f"wt-{OLD}", cwd=home)
+    second = _init_pushed(projects, "secondrepo")
+    folder = second / ".worktrees" / OLD
+    folder.mkdir(parents=True)
+    return {"projects": projects, "home": home, "second": second, "folder": folder}
+
+
+def test_given_an_empty_unregistered_old_folder_in_another_repo_when_migrated_then_it_is_removed_and_named(stray):
+    code, out, err = _run_in(stray, stray["home"], "-y")
+
+    assert code == 0, out + err
+    assert not stray["folder"].exists()
+    assert f"leftover slot: {stray['folder']} (removed: empty, not a registered worktree)" in out
+    assert (stray["home"] / ".worktrees" / NEW).is_dir()
+
+
+def test_given_an_empty_unregistered_old_folder_in_another_repo_when_dry_run_then_it_is_listed_and_kept(stray):
+    before = snapshot_tree(stray["projects"])
+
+    code, out, err = _run_in(stray, stray["home"], "-n")
+
+    assert code == 0, out + err
+    assert f"leftover slot: {stray['folder']} (would be removed: empty, not a registered worktree)" in out
+    assert snapshot_tree(stray["projects"]) == before
+
+
+def test_given_an_unregistered_old_folder_with_content_when_migrated_then_it_is_kept_untouched_and_exits_1(stray):
+    folder = stray["folder"]
+    (folder / "notes.txt").write_text("mine\n")
+    (folder / "sub").mkdir()
+    before = snapshot_tree(folder)
+
+    code, out, err = _run_in(stray, stray["home"], "-y")
+
+    assert code == 1, out + err
+    assert snapshot_tree(folder) == before
+    assert f"leftover slot: {folder} (kept: not a registered worktree and holds 2 entries" in out
+
+
+def test_given_a_removed_unregistered_old_folder_when_finish_runs_again_then_nothing_is_left(stray):
+    code, out, err = _run_in(stray, stray["home"], "-y")
+    assert code == 0, out + err
+
+    code, out, err = _run_in(stray, stray["home"], "--finish", "-y")
+
+    assert code == 0, out + err
+    assert str(stray["folder"]) not in out
+
+
 # Every path that embeds the old session's agents container moves with it: a container named
 # ``<host>--<old>-agents`` as well as ``<old>-agents``, and the Claude Code project directory of
 # an agent whose worktree was reaped before the migration.
 
 HOST_CONTAINER = f"myhost--{OLD}-agents"
-NEW_HOST_CONTAINER = f"myhost--{NEW}-agents"
+NEW_HOST_CONTAINER = f"{NEW}-agents"
 
 
 def _slug(path: Path) -> str:
@@ -647,6 +773,21 @@ def test_given_a_host_prefixed_worktree_whose_branch_was_already_renamed_when_fi
     assert not stranded.exists()
 
 
+def test_given_host_prefixed_and_plain_containers_share_a_leaf_name_when_dry_run_then_the_second_move_is_a_conflict(
+    host_fleet,
+):
+    other = host_fleet["other"]
+    plain = other / ".worktrees" / f"{OLD}-agents" / "leaf-h"
+    _git("worktree", "add", "-q", str(plain), "-b", f"wt/{OLD}/leaf-p", cwd=other)
+
+    _code, out, err = _migrate(host_fleet, "-n")
+
+    target = other / ".worktrees" / NEW_HOST_CONTAINER / "leaf-h"
+    assert f"agent worktree: {host_fleet['leaf_h']} -> {target}\n" in out + err, out + err
+    assert f"agent worktree: {plain} -> {target} SKIPPED (target exists)" in out + err, out + err
+    assert plain.is_dir() and host_fleet["leaf_h"].is_dir()
+
+
 def test_given_a_host_prefixed_container_holding_another_sessions_worktree_when_migrated_then_it_is_left(fleet):
     other = fleet["other"]
     foreign = other / ".worktrees" / HOST_CONTAINER / "leaf-f"
@@ -668,7 +809,7 @@ def test_given_a_reaped_agents_project_dir_when_dry_run_then_its_move_is_listed_
     code, out, err = _migrate(fleet, "-n")
 
     assert code == 0, out + err
-    dest = project.parent / _slug(gone.parent.with_name(container.replace(OLD, NEW)) / "gone-leaf")
+    dest = project.parent / _slug(gone.parent.with_name(f"{NEW}-agents") / "gone-leaf")
     assert f"agent project dir: {project} -> {dest}" in out
     assert snapshot_tree(project.parent) == before
 
@@ -681,11 +822,24 @@ def test_given_a_reaped_agents_project_dir_when_migrated_then_it_moves_to_the_ne
     code, out, err = _migrate(fleet, "-y")
 
     assert code == 0, out + err
-    new_gone = gone.parent.with_name(container.replace(OLD, NEW)) / "gone-leaf"
+    new_gone = gone.parent.with_name(f"{NEW}-agents") / "gone-leaf"
     dest = project.parent / _slug(new_gone)
     assert not project.exists()
     record = json.loads((dest / "abc123.jsonl").read_text(encoding="utf-8"))
     assert record["cwd"] == str(new_gone)
+
+
+def test_given_a_reaped_agents_project_dir_past_the_slug_cap_when_migrated_then_it_stays(fleet):
+    container = fleet["other"] / ".worktrees" / f"{OLD}-agents"
+    gone = container / ("gone-" + "x" * (215 - len(_slug(container))))
+    project = _project_dir(gone)
+    assert len(project.name) > 200
+
+    code, out, err = _migrate(fleet, "-y")
+
+    assert code == 0, out + err
+    assert project.is_dir()
+    assert f"agent project dir: {project}" not in out
 
 
 def test_given_a_reaped_agents_project_dir_when_finished_then_it_moves_to_the_new_slug(fleet):

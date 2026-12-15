@@ -2,7 +2,7 @@
 title: "Quota Notification System"
 category: design
 tags: [quota, notifications, circus, discord, process-management]
-status: approved
+status: implemented
 source: session-2026-04-20
 template_version: "design-1.0.0"
 ---
@@ -10,7 +10,7 @@ template_version: "design-1.0.0"
 
 # Quota Notification System
 
-**Status:** Approved
+**Status:** IMPLEMENTED
 
 **Created:** 2026-04-20
 
@@ -127,6 +127,7 @@ template_version: "design-1.0.0"
 ##### Recommendation
 
 **Circus.** It's already installed and already managing signal-watch. Adding quota-watch as a second watcher in the same `circus.ini` is a trivial extension of existing infrastructure. The shared daemon model means one `circusd` process manages all long-running ai-cli daemons.
+<!-- decision-record: chosen-option=(c); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -161,6 +162,7 @@ template_version: "design-1.0.0"
 ##### Recommendation
 
 **Parallel delivery for all primary channels; OS fallback always fires when all primaries fail (or when none are configured).** A channel should always be configured, but new installs need protection before setup is complete. The OS fallback ensures no alert is silently dropped.
+<!-- decision-record: chosen-option=(b); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -199,6 +201,7 @@ template_version: "design-1.0.0"
 ##### Recommendation
 
 **Option (c): layered.** Config file holds non-secret defaults; env vars (injected by Doppler/direnv) hold credentials. This matches the existing pattern in `_send_notification` and lets users configure the system without touching files.
+<!-- decision-record: chosen-option=(c); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -236,6 +239,7 @@ template_version: "design-1.0.0"
 ##### Recommendation
 
 **Option (c): config file for channel config, SQLite for notification history.** Channel config is something you set up once and audit occasionally — a TOML file is perfect. Notification history is mutable append-only state that needs to be queried by time and source — SQLite is the right fit and is already in use for quota data.
+<!-- decision-record: chosen-option=(c); ai-family=N/A; ai-model=N/A; ai-effort=N/A; ai-profile=N/A -->
 
 ---
 
@@ -388,8 +392,8 @@ Options:
                               natural: "2h", "yesterday", "2026-04-01")
   -f, --from DATE             Start of date range (inclusive)
   -t, --to DATE               End of date range (inclusive)
-      --source TEXT           Filter by source (e.g. "quota-watch")
-      --failed                Show only notifications where at least one
+  -S, --source TEXT           Filter by source (e.g. "quota-watch")
+  -F, --failed                Show only notifications where at least one
                               channel failed
 ```
 

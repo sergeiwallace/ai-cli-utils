@@ -13,6 +13,8 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 **Status:** COMPLETE (2026-04-25)
 
+> **Regression note (2026-12-09):** Subsequent changes introduced Windows `ai c` launch regressions (including POSIX-only `signal.SIGQUIT` in the supervisor exec preamble, since fixed). Full OS-agnostic parity across Windows, macOS, and Linux remains tracked as open work in Beads.
+
 **Created:** 2026-04-24
 
 **Priority:** `[P0]`

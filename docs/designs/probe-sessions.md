@@ -166,6 +166,7 @@ keeping, and the person who ran it decides.
 <a id="d-1"></a>
 
 #### D-1: How a launch becomes a probe — ✅ Resolved by Claude Opus 5.5: (a) a `-t/--probe` flag
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Context.** A probe must be distinguishable at launch, before a name is reserved or a
 worktree is made.
@@ -183,6 +184,7 @@ text and the README naming the flag for probe and test work.
 <a id="d-2"></a>
 
 #### D-2: Where a probe worktree lives — ✅ Resolved by Claude Opus 5.5: (a) per-user state directory
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Context.** Session homes live in `<repo>/.worktrees/`, which editors scan and which
 other tools read as session homes.
@@ -201,6 +203,7 @@ other tools read as session homes.
 <a id="d-3"></a>
 
 #### D-3: A probe's run record — ✅ Resolved by Claude Opus 5.5: (a) keep it with `relaunch: never`
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Context.** The supervisor (`session_run_state.begin`) refuses to start an engine whose
 record has no boot recipe.
@@ -218,6 +221,7 @@ restore both skip it, and `ai iterm2 sessions --prune` removes it.
 <a id="d-4"></a>
 
 #### D-4: A remote probe — ✅ Resolved by Claude Opus 5.5: (a) refuse `-t -R`
+<!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=PENDING; ai-profile=PENDING -->
 
 **Context.** `-R` asks the remote host's allocator for a title, and that allocator reserves
 first names.

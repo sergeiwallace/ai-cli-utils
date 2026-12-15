@@ -19,6 +19,7 @@ from . import name_list
 from . import name_registry as reg
 from . import output as _out
 from .output import Tag, Untagged
+from .session_commands import explain_restart, retire_identity_command, set_restart, unretire_identity_command
 
 EXIT_REFUSED = 2
 EXIT_UNREADABLE = 3
@@ -112,11 +113,19 @@ def sync_names_command(dry_run: bool) -> None:
     is_flag=True,
     help="Add the name even when it is an English dictionary word, keeping it in the published keep_names",
 )
-def add_name_command(name: str, reason: str | None, allow_word: bool) -> None:
+@click.option(
+    "-o",
+    "--owner-approved",
+    is_flag=True,
+    help="Keep the owner-approved name in the published keep_names, so a launch may choose it even one edit from a held name",
+)
+def add_name_command(name: str, reason: str | None, allow_word: bool, owner_approved: bool) -> None:
     registry = open_registry()
     value = name.lower()
     try:
-        added = reg.add_name(registry, value, added_by=_added_by(), reason=reason, allow_word=allow_word)
+        added = reg.add_name(
+            registry, value, added_by=_added_by(), reason=reason, allow_word=allow_word, owner_approved=owner_approved
+        )
     except reg.RegistryError as exc:
         _fail(exc)
         return
@@ -244,10 +253,24 @@ def _recover(registry: reg.Registry) -> list[str]:
     help="Session names: publish offline activations, release names whose worktree and transcript are gone",
 )
 @click.option("-t", "--title", default=None, help="Consider only the row for this title")
-@click.option("-d", "--dry-run", is_flag=True, help="Report what would be released; write nothing")
+@click.option("-d", "--dry-run", is_flag=True, help="Report what would be released or reconciled; write nothing")
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print the summary as JSON")
-def reconcile_names_command(title: str | None, dry_run: bool, as_json: bool) -> None:
+@click.option(
+    "-q",
+    "--quarantine",
+    "inventories",
+    multiple=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help=(
+        "Instead, reconcile the cutover-quarantined spares these host inventories (JSON) account for, "
+        "once each host runs the new release; every other quarantine stays held. Repeat once per host"
+    ),
+)
+def reconcile_names_command(title: str | None, dry_run: bool, as_json: bool, inventories: tuple[Path, ...]) -> None:
     registry = _registry_only()
+    if inventories:
+        _reconcile_quarantines(registry, inventories, as_json, dry_run)
+        return
     try:
         report = reg.reconcile(
             registry,
@@ -286,6 +309,34 @@ def reconcile_names_command(title: str | None, dry_run: bool, as_json: bool) -> 
     lines += [f"published: {name}" for name in report.published]
     lines += [f"recovered: {item}" for item in report.recovered]
     lines += [f"held: {token}: {why}" for token, why in sorted(report.held.items())]
+    _out.emit(Tag.NAMES, "reconcile", "\n".join(lines))
+
+
+def _reconcile_quarantines(registry: reg.Registry, inventories: tuple[Path, ...], as_json: bool, dry_run: bool) -> None:
+    from . import name_cutover
+
+    try:
+        read = [name_cutover.read_inventory(path) for path in inventories]
+        database = _fleet_database(registry, create=False)
+        if database is None:
+            raise reg.WriteRefusedError("the fleet has no registry database yet, so nothing is quarantined")
+        reports = [name_cutover.reconcile_quarantine(database, inventory, dry_run=dry_run) for inventory in read]
+    except reg.RegistryError as exc:
+        _fail(exc)
+        return
+    spares = sorted(token for report in reports for token in report.spares)
+    activated = sorted(token for report in reports for token in report.activated)
+    unresolved = sorted(set.intersection(*(set(report.unresolved) for report in reports)))
+    if as_json:
+        summary = {"dry_run": dry_run, "spares": spares, "activated": activated, "unresolved": unresolved}
+        _out.raw(Untagged.JSON, json.dumps(summary, sort_keys=True))
+        return
+    verb = "would reconcile" if dry_run else "reconciled"
+    lines = [
+        f"{verb} as spares: {', '.join(spares) or 'none'}",
+        f"{verb} as activations: {', '.join(activated) or 'none'}",
+        f"still quarantined: {', '.join(unresolved) or 'none'}",
+    ]
     _out.emit(Tag.NAMES, "reconcile", "\n".join(lines))
 
 
@@ -391,8 +442,20 @@ def reassign_name_command(name: str, to: str, reason: str) -> None:
     help="Session names: report every held name outside the length limits; exit 1 when one is too long",
 )
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print the report as JSON")
-def check_names_command(as_json: bool) -> None:
+@click.option(
+    "-c",
+    "--cutover",
+    is_flag=True,
+    help=(
+        "Instead, check the fleet's Dolt database holds exactly the frozen old tree, the attested seed and the "
+        "cache-only quarantines; exit 1 naming each difference"
+    ),
+)
+def check_names_command(as_json: bool, cutover: bool) -> None:
     registry = _registry_only()
+    if cutover:
+        _check_cutover(registry, as_json)
+        return
     try:
         snapshot = registry.snapshot()
         report = reg.check_names(snapshot)
@@ -447,6 +510,115 @@ def check_names_command(as_json: bool) -> None:
         _out.error(Tag.NAMES, "check", "\n".join(["names over max_name_length:", *lines]))
         sys.exit(1)
     _out.emit(Tag.NAMES, "check", "\n".join(lines))
+
+
+def _check_cutover(registry: reg.Registry, as_json: bool) -> None:
+    from . import name_cutover
+
+    try:
+        database = _fleet_database(registry, create=False)
+        if database is None:
+            raise reg.WriteRefusedError("the fleet has no registry database yet")
+        check = name_cutover.cutover_check(database)  # type: ignore[arg-type]
+    except reg.RegistryError as exc:
+        _out.error(Tag.NAMES, "check", f"could not read the registries, so the cutover check did not run: {exc}")
+        sys.exit(EXIT_UNREADABLE)
+    if as_json:
+        _out.raw(Untagged.JSON, json.dumps({"problems": check.problems, "counts": check.counts}, sort_keys=True))
+        sys.exit(1 if check.problems else 0)
+    counts = check.counts
+    lines = []
+    if counts:
+        held = ", ".join(f"{kind} {n}" for kind, n in sorted(counts["frozen_held"].items())) or "none"  # type: ignore[attr-defined]
+        quarantined = counts["quarantined"]
+        lines = [
+            f"frozen tip {counts['frozen_tip']}: held rows {held}",
+            f"cache-only quarantines: {len(quarantined)} ({', '.join(quarantined) or 'none'})",  # type: ignore[arg-type]
+            f"held in the database: {counts['held']}",
+            f"names: {counts['names']}, of which the seed added {len(counts['seed_added'])}",  # type: ignore[arg-type]
+            f"seed {counts['seed_revision']}: approved {counts['approved']}, rejected {counts['rejected']}, "
+            f"scoped verdicts {counts['scoped_verdicts']}",
+        ]
+    if check.problems:
+        _out.error(Tag.NAMES, "check", "\n".join(["the cutover check failed:", *check.problems, *lines]))
+        sys.exit(1)
+    _out.emit(Tag.NAMES, "check", "\n".join(["the cutover check passed", *lines]))
+
+
+@click.command(
+    "set-name-writes",
+    help=(
+        "Session names: turn ordinary writes to the fleet's Dolt database on or off in one Dolt commit; turning "
+        "them on refuses unless the policy is schema 2 on Dolt and the old ref still equals its frozen tip"
+    ),
+)
+@click.argument("state", type=click.Choice(("on", "off")))
+def set_name_writes_command(state: str) -> None:
+    from . import name_cutover
+
+    registry = _registry_only()
+    try:
+        database = _fleet_database(registry, create=False)
+        if database is None:
+            raise reg.WriteRefusedError("the fleet has no registry database yet")
+        changed = name_cutover.set_writes(database, state == "on")  # type: ignore[arg-type]
+    except reg.RegistryError as exc:
+        _fail(exc)
+        return
+    _out.emit(Tag.NAMES, "set", f"Dolt writes {state}" if changed else f"Dolt writes were already {state}")
+
+
+@click.command(
+    "rollback-names",
+    help=(
+        "Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back "
+        "onto the old tree in one commit, with Dolt writes off, restoring its schema-1 policy once the policy file "
+        "names the git tree again; refuses, writing nothing, if one cannot be kept there"
+    ),
+)
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Write the exported holds here (JSON)",
+)
+@click.option("-d", "--dry-run", is_flag=True, help="Export and check the holds; recreate nothing")
+def rollback_names_command(output: Path | None, dry_run: bool) -> None:
+    from . import name_cutover
+
+    registry = _registry_only()
+    try:
+        database = _fleet_database(registry, create=False)
+        if database is None:
+            raise reg.WriteRefusedError("the fleet has no registry database, so there is nothing to roll back")
+        report = name_cutover.rollback(database, dry_run=dry_run)  # type: ignore[arg-type]
+    except reg.RegistryError as exc:
+        _fail(exc)
+        return
+    if output is not None:
+        exported = {
+            "holds": report.exported,
+            "migrations": report.migrations,
+            "restored_policy": report.restored_policy,
+        }
+        output.write_text(json.dumps(exported, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    if not report.exported and not report.migrations:
+        lines = ["nothing to recreate"]
+    else:
+        verb = "would recreate" if dry_run else "recreated"
+        tokens = ", ".join(row["token"] for row in report.exported) or "none"
+        renames = ", ".join(record["old_title"] for record in report.migrations) or "none"
+        lines = [f"{verb}: {tokens}", f"{verb} renames: {renames}"]
+    if report.restored_policy:
+        verb = "would restore" if dry_run else "restored"
+        lines.append(f"{verb} policy schema {reg.POLICY_SCHEMA} on the old store, so it allocates again")
+    elif report.kept_frozen:
+        lines.append(
+            f"the old store stays frozen: {reg.POLICY_MARKER.as_posix()} still names the Dolt database; "
+            "switch it back to the git tree, then run `ai rollback-names` again"
+        )
+    _out.emit(Tag.NAMES, "apply", "\n".join(lines))
 
 
 @click.command(
@@ -555,6 +727,51 @@ def _fleet_database(registry: reg.Registry, *, create: bool = True) -> reg.Regis
     return database
 
 
+def _old_store(registry: reg.Registry, from_ref: str | None, command: str) -> reg.GitRegistry:
+    """The old git-tree registry on ``from_ref``, or on the policy's ``registry_ref``."""
+    if not isinstance(registry, reg.FleetRegistry):
+        raise reg.WriteRefusedError(f"{command} needs the fleet registry; an install with no fleet has none")
+    policy = reg.read_policy_file(registry.policy_file)
+    ref = from_ref or policy.get("registry_ref")
+    if not isinstance(ref, str) or not ref:
+        raise reg.WriteRefusedError("the policy names no registry_ref; pass the old ref with -f/--from-ref")
+    return reg.GitRegistry(
+        registry.repo,
+        ref=ref,
+        remote=registry.remote,
+        policy_file=registry.policy_file,
+        timeout_s=registry.timeout_s,
+        attempts=registry.attempts,
+    )
+
+
+@click.command(
+    "freeze-names",
+    help=(
+        "Session names: publish the schema-2 policy snapshot on the old git-tree registry, so no client allocates "
+        "there, and record the frozen tip in the fleet's Dolt database; refuses if the old ref moved"
+    ),
+)
+@click.option(
+    "-p", "--pre-freeze-tip", "pre_freeze_tip", required=True, help="The old ref's tip recorded once spools drained"
+)
+@click.option("-f", "--from-ref", "from_ref", default=None, help="The old registry ref (default: registry_ref)")
+def freeze_names_command(pre_freeze_tip: str, from_ref: str | None) -> None:
+    from . import name_cutover
+
+    registry = open_registry(read_only=True)
+    try:
+        source = _old_store(registry, from_ref, "freeze-names")
+        database = _fleet_database(registry)
+        assert database is not None
+        report = name_cutover.freeze(source, database, pre_freeze_tip)
+    except reg.RegistryError as exc:
+        _fail(exc)
+        return
+    head = "frozen" if report.published else "already frozen"
+    _out.emit(Tag.NAMES, "apply", f"{head}: {source.ref} at {report.frozen_tip}, recorded in the registry database")
+
+
 @click.command(
     "import-names",
     help=(
@@ -564,32 +781,42 @@ def _fleet_database(registry: reg.Registry, *, create: bool = True) -> reg.Regis
 )
 @click.option("-f", "--from-ref", "from_ref", default=None, help="The old registry ref (default: registry_ref)")
 @click.option("-d", "--dry-run", is_flag=True, help="Count what would be imported and write nothing")
-def import_names_command(from_ref: str | None, dry_run: bool) -> None:
-    from . import name_import
+@click.option(
+    "-q",
+    "--quarantine",
+    "inventories",
+    multiple=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help=(
+        "A host's cutover inventory (JSON); every cached spare the old tree does not hold is held as "
+        "cutover-quarantined in the same commit. Repeat once per host"
+    ),
+)
+def import_names_command(from_ref: str | None, dry_run: bool, inventories: tuple[Path, ...]) -> None:
+    from . import name_cutover, name_import
 
     registry = open_registry(read_only=True)
     try:
-        if not isinstance(registry, reg.FleetRegistry):
-            raise reg.WriteRefusedError("import-names needs the fleet registry; an install with no fleet has none")
-        policy = reg.read_policy_file(registry.policy_file)
-        ref = from_ref or policy.get("registry_ref")
-        if not isinstance(ref, str) or not ref:
-            raise reg.WriteRefusedError("the policy names no registry_ref; pass the old ref with -f/--from-ref")
-        source = reg.GitRegistry(
-            registry.repo,
-            ref=ref,
-            remote=registry.remote,
-            policy_file=registry.policy_file,
-            timeout_s=registry.timeout_s,
-            attempts=registry.attempts,
-        )
+        read = [name_cutover.read_inventory(path) for path in inventories] if inventories else None
+        if read is not None:
+            name_cutover.cached_union(read)
+        source = _old_store(registry, from_ref, "import-names")
         tree = source.snapshot()
         target = _fleet_database(registry, create=not dry_run)
+        frozen = name_cutover.frozen_record(target.snapshot()) if target is not None else None
+        if frozen is not None and frozen[0] == source.ref and tree.tip != frozen[1]:
+            raise reg.WriteRefusedError(
+                f"{source.ref} is at {tree.tip}, not its frozen tip {frozen[1]}: the old branch changed after "
+                "the freeze; nothing was imported"
+            )
         if target is None:
             report = name_import.tree_counts(tree)
+            if read is not None:
+                plan = name_cutover.quarantine_plan(tree.rows, read)
+                report.quarantined, report.already_held = plan.quarantined, plan.already_held
             report.written = True
         else:
-            report = name_import.import_tree(target, tree, dry_run=dry_run)
+            report = name_import.import_tree(target, tree, dry_run=dry_run, inventories=read)
     except reg.RegistryError as exc:
         _fail(exc)
         return
@@ -730,6 +957,8 @@ def find_names_command(
 ) -> None:
     registry = open_registry(read_only=True)
     try:
+        if isinstance(registry, reg.GitRegistry):
+            registry = _fleet_database(registry, create=False) or registry
         if history_of:
             rows = registry.history(history_of.lower())
             if as_json:
@@ -1053,12 +1282,16 @@ def probe_transcripts_command(as_json: bool) -> None:
 
 
 COMMANDS = (
+    retire_identity_command,
+    unretire_identity_command,
     sync_names_command,
     add_name_command,
     remove_name_command,
     show_name_config_command,
     set_name_status_command,
     set_name_verdict_command,
+    set_name_writes_command,
+    freeze_names_command,
     import_names_command,
     seed_name_verdicts_command,
     list_migrations_command,
@@ -1068,8 +1301,11 @@ COMMANDS = (
     release_name_command,
     reassign_name_command,
     check_names_command,
+    rollback_names_command,
     list_names_command,
     list_name_candidates_command,
     locate_session_command,
     probe_transcripts_command,
+    set_restart,
+    explain_restart,
 )

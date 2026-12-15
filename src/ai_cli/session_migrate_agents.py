@@ -73,7 +73,15 @@ def _provenance_file() -> str | None:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=_git_env(), check=False)
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
+    )
 
 
 def _local_branches(repo: Path) -> dict[str, str] | None:
@@ -421,14 +429,14 @@ def _repos(projects_dir: Path, slot_repo: Path) -> list[Path]:
 
 
 def _host_containers(slots: Path, old: str, new: str) -> list[tuple[Path, Path]]:
-    """``(<host>--<old>-agents, <host>--<new>-agents)`` for each host prefix either side has on disk."""
+    """``(<host>--<old>-agents, <new>-agents)`` for each host prefix either side has on disk."""
     pattern = re.compile(rf"(?P<host>.+)--(?:{re.escape(old)}|{re.escape(new)})-agents")
     hosts = sorted(
         {match["host"] for child in slots.iterdir() if child.is_dir() and (match := pattern.fullmatch(child.name))}
         if slots.is_dir()
         else set()
     )
-    return [(slots / f"{host}--{old}-agents", slots / f"{host}--{new}-agents") for host in hosts]
+    return [(slots / f"{host}--{old}-agents", slots / f"{new}-agents") for host in hosts]
 
 
 #: Claude Code caps a project slug at this length and ends a longer one in a hash of the whole
@@ -477,7 +485,7 @@ def _plan_project_dirs(slots: Path, old: str, new: str, claude_home: Path, keep:
             container = parts[0] if parts else ""
             if container != f"{old}-agents" and not container.endswith(f"--{old}-agents"):
                 continue
-            names.setdefault(container, container[: -len(f"{old}-agents")] + f"{new}-agents")
+            names.setdefault(container, f"{new}-agents")
             candidates = [container]
         else:
             candidates = list(names)
@@ -537,6 +545,7 @@ def plan_agents(
 
         repo_entries: list[AgentEntry] = []
         recovered: dict[Path, Path] = {}
+        planned: set[Path] = set()
         host_pairs = _host_containers(container.parent, old, new)
         for path, branch in worktrees:
             # A host-prefixed container is matched by name alone, so only a worktree on one of
@@ -576,7 +585,8 @@ def plan_agents(
             if entry.new_branch is None:
                 entry.branch = None
             entry.held_by = _holder(path, live_cwds)
-            entry.path_collision = dest != path and os.path.lexists(dest)
+            entry.path_collision = dest != path and (os.path.lexists(dest) or dest in planned)
+            planned.add(dest)
             entry.registered_destination = dest in registered
             entry.conflict = entry.path_collision or _branch_exists(entry.new_branch)
             if entry.moves:

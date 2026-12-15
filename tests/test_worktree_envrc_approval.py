@@ -38,13 +38,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from launch_naming import stub_identity
 
 from ai_cli.direnv_setup import BYPASS_ENV
 from ai_cli.launch_reporter import LaunchReporter
-from ai_cli.main import _prepare_project_environment
+from ai_cli.session_launch.terminal import _prepare_project_environment
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -460,7 +461,7 @@ def test_given_a_launch_whose_envrc_stays_blocked_then_the_notice_precedes_the_w
     warning comes from the bare handoff's direnv check after it. Move the
     authorization after that check and this test fails.
     """
-    from ai_cli.main import _do_session_launch
+    from ai_cli.session_launch.launch import _do_session_launch
 
     monkeypatch.chdir(committed_envrc_repo)
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "home"))
@@ -473,7 +474,7 @@ def test_given_a_launch_whose_envrc_stays_blocked_then_the_notice_precedes_the_w
     with (
         patch("ai_cli.direnv_setup.shutil.which", side_effect=_which(have_direnv=True)),
         patch("ai_cli.direnv_setup.subprocess.run", side_effect=fake),
-        patch("ai_cli.main._direnv_installed", return_value=True),
+        patch("ai_cli.session_launch.terminal._direnv_installed", return_value=True),
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
@@ -564,6 +565,8 @@ if args[:1] == ["status"]:
         print(f"Found RC allowed {'true' if (store / key(rc)).exists() else 'false'}")
     sys.exit(0)
 if args[:1] == ["export"]:
+    if os.environ.get("FAKE_DIRENV_NOISE"):
+        print(os.environ["FAKE_DIRENV_NOISE"], file=sys.stderr)
     if rc is None:
         sys.exit(0)
     if not (store / key(rc)).exists():
@@ -592,6 +595,9 @@ if os.environ.get("FAKE_AGENT_SECONDS"):
 with open(os.environ["FAKE_AGENT_STARTS"], "a") as out:
     started = {"agent": Path(sys.argv[0]).name, "PROJECT_ENV": os.environ.get("PROJECT_ENV")}
     started["launch_log"] = os.environ.get("AI_CLI_LAUNCH_LOG")
+    started["session_launch_log"] = os.environ.get("AI_CLI_SESSION_LAUNCH_LOG")
+    if os.environ.get("FAKE_AGENT_STDERR"):
+        print(os.environ["FAKE_AGENT_STDERR"], file=sys.stderr)
     out.write(json.dumps(started) + "\\n")
 """
 
@@ -684,7 +690,7 @@ def child_body(tmp_path, monkeypatch, stub_direnv):
     """Run one child body of a real session script, the way its supervisor runs it."""
     if sys.platform == "win32":
         pytest.skip("the session script runs under a POSIX shell")
-    shell = shutil.which("bash")
+    shell = posix_shell.bash()
     if shell is None:
         pytest.skip("bash is unavailable")
     from ai_cli import session_lifecycle_script
@@ -721,6 +727,7 @@ def child_body(tmp_path, monkeypatch, stub_direnv):
         def __init__(self, completed, log):
             self.returncode = completed.returncode
             self.stderr = completed.stderr
+            self.log_path = log
             self.log = log.read_text(encoding="utf-8") if log.exists() else ""
             self.starts = [json.loads(line) for line in starts.read_text().splitlines()] if starts.exists() else []
 
@@ -881,7 +888,7 @@ def test_given_a_direnv_bypass_when_an_untrusted_envrc_is_present_then_the_child
 
 def _launch_in(repo_root: Path, tmp_path: Path, monkeypatch, stub_direnv):
     """``ai c 1 -b`` in ``repo_root``, up to its handoff, against the stand-in direnv."""
-    from ai_cli.main import _do_session_launch
+    from ai_cli.session_launch.launch import _do_session_launch
 
     monkeypatch.chdir(repo_root)
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "home"))
@@ -901,9 +908,9 @@ def _launch_in(repo_root: Path, tmp_path: Path, monkeypatch, stub_direnv):
     with (
         patch("ai_cli.direnv_setup.shutil.which", side_effect=_which(have_direnv=True)),
         patch("ai_cli.direnv_setup.subprocess.run", side_effect=direnv_run),
-        patch("ai_cli.main._direnv_installed", return_value=True),
+        patch("ai_cli.session_launch.terminal._direnv_installed", return_value=True),
         patch("ai_cli.main.os.execvp", side_effect=fake_execvp),
-        patch("ai_cli.main._pty_handoff", return_value=fake_execvp),
+        patch("ai_cli.session_launch.terminal._pty_handoff", return_value=fake_execvp),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
         patch("ai_cli.config.validate_registry_completeness", return_value=True),
         patch("ai_cli.session._resolve_is_remote", return_value=False),
@@ -1054,6 +1061,36 @@ def test_given_a_child_body_with_a_launch_log_when_the_agent_starts_then_the_age
     assert _session_lines(run.log, "direnv"), "the child body's own records must still reach the log"
 
 
+def test_given_a_program_in_the_child_body_writes_stderr_when_it_runs_then_the_line_reaches_the_launch_log(
+    session_repo, stub_direnv, child_body
+):
+    """Text no `ai` record carries (here direnv's own) is in the launch log as well as on the pane."""
+    noise = "direnv: example message from the program itself"
+
+    run = child_body(session_repo["worktree"], env={"FAKE_DIRENV_NOISE": noise})
+
+    assert run.starts, run.stderr
+    assert noise in run.stderr, "the pane still shows the line"
+    logged = [line for line in run.log.splitlines() if noise in line]
+    assert len(logged) == 1 and "[session] stderr: " in logged[0], run.log
+    records = _session_lines(run.log, "direnv")
+    assert records and len(records) == len(set(records)), "a record line is logged once, by its own `ai` call"
+
+
+def test_given_a_child_body_with_a_launch_log_when_the_agent_starts_then_its_environment_names_that_log(
+    session_repo, stub_direnv, child_body
+):
+    """A session told to review its launch logs reads the path from its own environment."""
+    agent_line = "example line the agent itself wrote to stderr"
+
+    run = child_body(session_repo["worktree"], env={"FAKE_AGENT_STDERR": agent_line})
+
+    assert run.starts, run.stderr
+    assert run.starts[0]["session_launch_log"] == str(run.log_path), run.starts
+    assert agent_line in run.stderr, "the agent writes straight to the pane"
+    assert agent_line not in run.log, "the agent's own output is not relayed into the log"
+
+
 @pytest.mark.parametrize(
     ("platform", "text", "expected"),
     [
@@ -1069,7 +1106,7 @@ def test_given_a_shell_working_directory_when_it_reaches_the_approval_step_then_
 ):
     """The child body passes its shell's ``$PWD``, which an MSYS shell on Windows spells ``/c/...``."""
     from ai_cli import session as _session
-    from ai_cli.main import _handle_internal
+    from ai_cli.internal_dispatch import handle_internal
 
     received: list[Path] = []
 
@@ -1080,7 +1117,7 @@ def test_given_a_shell_working_directory_when_it_reaches_the_approval_step_then_
     monkeypatch.setattr(_session, "prepare_project_environment", prepare)
     monkeypatch.setattr(sys, "platform", platform)
     with pytest.raises(SystemExit) as exited:
-        _handle_internal(["prepare-project-env", text])
+        handle_internal(["prepare-project-env", text])
 
     assert exited.value.code == 0
     assert received == [Path(expected)]

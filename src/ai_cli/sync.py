@@ -13,8 +13,8 @@ What sync does NOT touch:
     and auth-adjacent state.
 
 Architecture:
-  Mac: ~/.claude-sync-staging/  (working git repo, remote = ssh://{user}@{host}/{home}/.claude-sync-staging.git)
-  Server: ~/.claude-sync-staging.git  (bare repo, receives pushes from both machines)
+  Client: ~/.claude-sync-staging/  (working git repo, remote = ssh://{user}@{host}/{home}/.claude-sync-staging.git)
+  Server: ~/.claude-sync-staging.git  (bare repo, receives pushes from clients and server)
   Server: ~/.claude-sync-staging/     (working checkout, remote = file://{home}/.claude-sync-staging.git)
 
 Push flow: stage local ~/.claude/projects/ files → git commit → git push to bare repo
@@ -40,6 +40,7 @@ from . import output as _out
 from . import tmux_binary
 from .cc_migrate import _rewrite_line
 from .git_repair import _git_env
+from .notifications import notify_desktop
 from .output import Tag
 
 # ---------------------------------------------------------------------------
@@ -150,7 +151,7 @@ class SyncConfig:
     remote_url: str
     local_prefix: str
     remote_host: str
-    source_machine: str  # "mac" or "server"
+    source_machine: str  # "client" or "server"
 
 
 class _StagingLockUnavailableError(Exception):
@@ -201,10 +202,6 @@ def _replace_serialized_path(line: str, source: str, destination: str) -> str:
     return line.replace(source_json, destination_json).replace(source, destination)
 
 
-def _is_mac() -> bool:
-    return sys.platform == "darwin"
-
-
 def _home_relative(path: Path) -> str:
     """Render a path as ``~/...`` when it is under home, else absolute."""
     try:
@@ -229,8 +226,39 @@ def get_local_prefix() -> str:
     return f"{encoded}-projects-"
 
 
-def get_source_machine() -> str:
-    return "mac" if _is_mac() else "server"
+def _resolve_remote_host(config: dict) -> str:
+    """Resolve the configured sync remote host from [sync] or [remote], or '' when unset."""
+    sync_cfg = config.get("sync", {})
+    remote_host = sync_cfg.get("remote_host")
+    if remote_host:
+        return str(remote_host)
+    # Derive from the default remote machine if available.
+    from .config import get_remote_machine
+
+    remote_cfg = get_remote_machine(config)
+    r_host = remote_cfg.get("host")
+    if r_host:
+        r_user = remote_cfg.get("user", "ubuntu")
+        return f"{r_user}@{r_host}"
+    return ""
+
+
+def get_source_machine(config: dict | None = None) -> str:
+    """Derive this machine's sync role from configuration rather than sys.platform.
+
+    A machine with a configured remote host is a ``client`` unless ``[sync] remote_url``
+    explicitly targets a local ``file://`` bare repository; a machine without a configured
+    remote is a ``server``.
+    """
+    if config is None:
+        from .config import load_config
+
+        config = load_config()
+    sync_cfg = config.get("sync", {})
+    explicit_url = str(sync_cfg.get("remote_url", "") or "")
+    if explicit_url.startswith("file://"):
+        return "server"
+    return "client" if _resolve_remote_host(config) else "server"
 
 
 def _default_remote_bare_url(remote_host: str) -> str:
@@ -267,38 +295,37 @@ def auto_watch_enabled() -> bool:
 
 
 def load_sync_config() -> SyncConfig:
-    """Load sync config, falling back to sensible defaults."""
-    from .config import load_config
+    """Load sync config, deriving client/server role from configuration."""
+    from .config import config_file_text, load_config
 
     config = load_config()
     sync_cfg = config.get("sync", {})
 
     local_prefix = get_local_prefix()
-    source_machine = get_source_machine()
-    remote_host = sync_cfg.get("remote_host")
-    if not remote_host:
-        # Derive from the default remote machine if available.
-        from .config import get_remote_machine
+    remote_host = _resolve_remote_host(config)
+    source_machine = get_source_machine(config)
+    explicit_url = sync_cfg.get("remote_url")
+    local_bare_repo = Path.home() / ".claude-sync-staging.git"
 
-        remote_cfg = get_remote_machine(config)
-        r_host = remote_cfg.get("host")
-        r_user = remote_cfg.get("user", "ubuntu")
-        if r_host:
-            remote_host = f"{r_user}@{r_host}"
-        else:
-            _out.error(
-                Tag.SYNC,
-                "load",
-                "[sync] remote_host not set in ~/.config/ai-cli/config.toml.\n"
-                'Set [sync] remote_host = "user@host" or configure [remote] host + user.',
-            )
-            sys.exit(1)
+    if not remote_host and not explicit_url and not local_bare_repo.is_dir():
+        _out.error(
+            Tag.SYNC,
+            "load",
+            f"[sync] remote_host not set in {config_file_text()} and no local bare staging repo "
+            f"exists at {local_bare_repo}.\n"
+            'Set [sync] remote_host = "user@host" (or configure [remote] host + user) for a sync client, '
+            "or initialize ~/.claude-sync-staging.git (or set [sync] remote_url) on a sync server.",
+        )
+        sys.exit(1)
+
     staging_dir = Path(sync_cfg.get("staging_dir", "~/.claude-sync-staging")).expanduser()
 
-    if source_machine == "mac":
-        remote_url = sync_cfg.get("remote_url", _default_remote_bare_url(remote_host))
+    if explicit_url:
+        remote_url = str(explicit_url)
+    elif source_machine == "client":
+        remote_url = _default_remote_bare_url(remote_host)
     else:
-        remote_url = sync_cfg.get("remote_url", f"file://{Path.home()}/.claude-sync-staging.git")
+        remote_url = local_bare_repo.as_uri()
 
     return SyncConfig(
         staging_dir=staging_dir,
@@ -415,7 +442,7 @@ def _jsonl_custom_title(path: Path) -> str | None:
     """
     import json as _json
 
-    try:
+    with contextlib.suppress(Exception):
         with path.open("rb") as fh:
             for raw_line in fh:
                 raw_line = raw_line.strip()
@@ -428,8 +455,6 @@ def _jsonl_custom_title(path: Path) -> str | None:
                         return title
                 except (_json.JSONDecodeError, ValueError):
                     continue
-    except Exception:
-        pass
     return None
 
 
@@ -477,7 +502,7 @@ def _detect_foreign_home(jsonl_path: Path) -> str | None:
     import json as _json
 
     local_home = str(Path.home())
-    try:
+    with contextlib.suppress(Exception):
         with jsonl_path.open("rb") as f:
             for raw in f:
                 if b'"cwd"' not in raw and b'"project"' not in raw:
@@ -491,8 +516,6 @@ def _detect_foreign_home(jsonl_path: Path) -> str | None:
                     foreign_home = _home_from_project_path(val) if isinstance(val, str) else None
                     if foreign_home and not val.startswith(local_home):
                         return foreign_home
-    except Exception:
-        pass
     return None
 
 
@@ -849,21 +872,17 @@ def _detect_foreign_home_in_history(history_path: Path) -> str | None:
     import json as _json
 
     local_home = str(Path.home())
-    try:
+    with contextlib.suppress(Exception):
         with history_path.open("rb") as f:
             for raw in f:
                 if b'"project"' not in raw:
                     continue
-                try:
+                with contextlib.suppress(Exception):
                     entry = _json.loads(raw)
                     project = entry.get("project", "")
                     foreign_home = _home_from_project_path(project) if isinstance(project, str) else None
                     if foreign_home and not project.startswith(local_home):
                         return foreign_home
-                except Exception:
-                    pass
-    except Exception:
-        pass
     return None
 
 
@@ -939,7 +958,7 @@ def replicate_history_to_worktrees(verbose: bool = False) -> int:
     for line in entries:
         if not line:
             continue
-        try:
+        with contextlib.suppress(Exception):
             d = _json.loads(line)
             proj = d.get("project", "")
             existing_projects.add(proj)
@@ -951,8 +970,6 @@ def replicate_history_to_worktrees(verbose: bool = False) -> int:
                 and not _is_worktree_path(proj)
             ):
                 main_entries_by_project.setdefault(proj, []).append(line)
-        except Exception:
-            pass
 
     new_entries = []
     for main_cwd, lines in main_entries_by_project.items():
@@ -1021,30 +1038,26 @@ def purge_phantom_history_entries(verbose: bool = False) -> int:
     for line in lines:
         if not line:
             continue
-        try:
+        with contextlib.suppress(Exception):
             d = _json.loads(line)
             proj = d.get("project", "")
             if proj and not _is_worktree_path(proj) and "--worktrees-" not in proj:
                 session_id = d.get("sessionId", "")
                 if session_id:
                     main_project_uuids.add(session_id)
-        except Exception:
-            pass
 
     kept: list[str] = []
     removed = 0
     for line in lines:
         if not line:
             continue
-        try:
+        with contextlib.suppress(Exception):
             d = _json.loads(line)
             proj = d.get("project", "")
             session_id = d.get("sessionId", "")
             if (_is_worktree_path(proj) or "--worktrees-" in proj) and session_id in main_project_uuids:
                 removed += 1
                 continue
-        except Exception:
-            pass
         kept.append(line)
 
     if removed:
@@ -1368,7 +1381,13 @@ def _find_project_worktrees(project_path: Path) -> list[Path]:
 def _git_is_clean(path: Path) -> bool:
     """Return whether a repository working tree has no uncommitted changes."""
     result = subprocess.run(
-        ["git", "-C", str(path), "status", "--porcelain"], capture_output=True, text=True, check=False
+        ["git", "-C", str(path), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     return result.returncode == 0 and not result.stdout.strip()
 
@@ -1376,7 +1395,13 @@ def _git_is_clean(path: Path) -> bool:
 def _git_pull_rebase(path: Path) -> tuple[bool, str]:
     """Run git pull --rebase at path. Retained for direct library callers only."""
     result = subprocess.run(
-        ["git", "-C", str(path), "pull", "--rebase"], capture_output=True, text=True, env=_git_env(), check=False
+        ["git", "-C", str(path), "pull", "--rebase"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     return result.returncode == 0, (result.stdout + result.stderr).strip()
 
@@ -1395,11 +1420,23 @@ def _git_stash_pull_pop(path: Path) -> tuple[bool, str]:
     if stash.returncode != 0:
         return False, "\n".join(output)
     pull = subprocess.run(
-        ["git", "-C", str(path), "pull", "--rebase"], capture_output=True, text=True, env=_git_env(), check=False
+        ["git", "-C", str(path), "pull", "--rebase"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     output.append(pull.stdout.strip())
     pop = subprocess.run(
-        ["git", "-C", str(path), "stash", "pop"], capture_output=True, text=True, env=_git_env(), check=False
+        ["git", "-C", str(path), "stash", "pop"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
     )
     output.append(pop.stdout.strip())
     return pull.returncode == 0 and pop.returncode == 0, "\n".join(part for part in output if part)
@@ -1453,6 +1490,7 @@ def sync_repos(updated_bare_names: set[str], projects_dir: Path, verbose: bool) 
             or subprocess.run(
                 ["git", "-C", str(project_path), "rev-parse", "--git-dir"],
                 capture_output=True,
+                env=_git_env(),
                 check=False,
             ).returncode
         ):
@@ -1936,7 +1974,7 @@ def _gemini_merge_memory_conflict(conflict_content: str, filename: str) -> str |
     """
     import os
 
-    api_key = os.environ.get("GOOGLE_API_KEY_TIER_1") or os.environ.get("GEMINI_API_KEY")
+    api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         return None
 
@@ -2019,22 +2057,14 @@ def notify_conflicts(conflicts: list[str], events: list[dict[str, str]] | None =
     if len(conflicts) > 3:
         summary += f" (+{len(conflicts) - 3} more)"
 
-    if _is_mac():
-        subprocess.run(
-            [
-                "osascript",
-                "-e",
-                "on run argv\n"
-                "display notification (item 3 of argv) with title (item 1 of argv) "
-                "subtitle (item 2 of argv)\n"
-                "end run",
-                "ai sync: conflict detected",
-                f"Review .conflict files or check {_home_relative(CONFLICT_LOG)}",
-                summary,
-            ],
-            capture_output=True,
-            check=False,
-        )
+    result = notify_desktop(
+        "ai sync: conflict detected",
+        f"{summary}\nReview .conflict files or check {_home_relative(CONFLICT_LOG)}",
+        feature="build",
+        macos_banner_only=True,
+    )
+    if result is not None and not result.success:
+        _out.warning(Tag.SYNC, "notify", f"conflict notification not posted: {result.error}")
 
 
 # ---------------------------------------------------------------------------
@@ -2219,8 +2249,13 @@ def _pre_pull_push_memories(cfg: SyncConfig, cc_projects_dir: Path, verbose: boo
             _push_to_remote(cfg.staging_dir, verbose=False)
             if verbose:
                 _out.emit(Tag.SYNC, "pull", f"  pre-pull: pushed {result['memory_count']} local memory file(s)")
-    except Exception:
-        pass  # Non-fatal — pull proceeds without pre-push protection
+    except Exception as exc:
+        _out.warning(
+            Tag.SYNC,
+            "pull",
+            f"Could not push local memory files before the pull ({exc}). "
+            "Proceeding: a local memory edit that was never pushed may be overwritten.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2277,7 +2312,7 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
 
     from .event_bus import open_bus
 
-    try:
+    with contextlib.suppress(Exception):
         pid_path = _pid_file_path("memory-watch")
         if not pid_path.exists():
             return
@@ -2291,12 +2326,10 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
             if cc_projects.exists():
                 now = time.time()
                 for memory_file in cc_projects.rglob("MEMORY.md"):
-                    try:
+                    with contextlib.suppress(Exception):
                         if now - memory_file.stat().st_mtime < 5.0:
                             recent_write = True
                             break
-                    except Exception:
-                        pass
             if not recent_write:
                 await bus.close()
                 return
@@ -2323,8 +2356,6 @@ def _wait_for_dream_completion_legacy(verbose: bool) -> None:
                 await bus.close()
 
         asyncio.run(check())
-    except Exception:
-        pass
 
 
 # ---------------------------------------------------------------------------
@@ -2359,16 +2390,17 @@ def _sync_push(flags: list[str], cfg: SyncConfig) -> int:
     memories_only, dry_run, verbose, force, _ = _parse_flags(flags)
 
     if not dry_run:
-        # Non-fatal — bare repo may already exist
-        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-            init_server_bare_repo(cfg.remote_host)
+        if cfg.remote_host:
+            # Non-fatal — bare repo may already exist
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                init_server_bare_repo(cfg.remote_host)
         try:
             init_staging_repo(cfg.staging_dir, cfg.remote_url)
         except Exception as e:
             _out.emit(Tag.SYNC, "push", f"Error initializing staging repo: {e}", err=True)
             return 1
 
-    if not force and not dry_run:
+    if not force and not dry_run and cfg.remote_host:
         try:
             if is_cc_active_on_server(cfg.remote_host):
                 _out.warning(
@@ -2380,8 +2412,10 @@ def _sync_push(flags: list[str], cfg: SyncConfig) -> int:
                 return 1
         except subprocess.TimeoutExpired:
             _out.warning(Tag.SYNC, "push", "Could not reach server to check CC status. Proceeding.")
-        except Exception:
-            pass  # Network unreachable — proceed silently
+        except Exception as exc:
+            _out.warning(
+                Tag.SYNC, "push", f"Could not check whether Claude Code is active on server ({exc}). Proceeding."
+            )
 
     # Dream safety guard — wait if auto-dream is actively writing MEMORY.md
     if not dry_run:
@@ -2456,21 +2490,19 @@ def _sync_push(flags: list[str], cfg: SyncConfig) -> int:
         return 1
 
     # Notify server to pull — fire-and-forget, non-fatal if the bus is unavailable
-    try:
+    with contextlib.suppress(Exception):
         import asyncio as _asyncio
 
         from .event_bus import open_bus
 
         _asyncio.run(open_bus().publish("sync.pull.requested", {"machine": cfg.source_machine}))
-    except Exception:
-        pass
 
     if verbose:
         _out.emit(
             Tag.SYNC,
             "push",
             f"Pushed {len(result['staged_files']) + len(task_files) + len(history_files)} files "
-            f"({len(result['project_names'])} projects) to {cfg.remote_host}",
+            f"({len(result['project_names'])} projects) to {cfg.remote_host or cfg.remote_url}",
         )
     return 0
 
@@ -2892,6 +2924,30 @@ async def _run_while_pid_file_held(name: str, work) -> None:
         await task
 
 
+@contextlib.contextmanager
+def _neutral_watcher_cwd():
+    """Move a long-lived host watcher out of any launching worktree while it runs."""
+    from .config import get_xdg_state_home
+
+    previous: Path | None = None
+    with contextlib.suppress(OSError):
+        previous = Path.cwd()
+    target = get_xdg_state_home()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        os.chdir(target)
+    except OSError:
+        target = Path.home()
+        with contextlib.suppress(OSError):
+            os.chdir(target)
+    try:
+        yield target
+    finally:
+        if previous is not None:
+            with contextlib.suppress(OSError):
+                os.chdir(previous)
+
+
 def sync_watch(flags: list[str]) -> int:
     """Subscribe to sync.pull.requested events and auto-run ai sync pull.
 
@@ -2944,7 +3000,8 @@ def sync_watch(flags: list[str]) -> int:
 
     _out.emit(Tag.SYNC, "watch", "ai sync watch — listening for sync.pull.requested (Ctrl+C to stop)")
     try:
-        ok = asyncio.run(run())
+        with _neutral_watcher_cwd():
+            ok = asyncio.run(run())
     except KeyboardInterrupt:
         ok = True
     finally:

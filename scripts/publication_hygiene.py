@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 
 _EXEMPTION_MARKER = "public-hygiene: allow"
-_PRIVATE_ENVIRONMENT_NAMES = ("ai-harness", "firstmate")  # public-hygiene: allow
+_PRIVATE_ENVIRONMENT_NAMES = ("ai-harness", "firstmate-fork", "firstmate/chief-of-staff")  # public-hygiene: allow
 _PRIVATE_ENVIRONMENT_PREFIX = "aih"  # public-hygiene: allow
 _ENVIRONMENT_NAME = re.compile("|".join(re.escape(name) for name in _PRIVATE_ENVIRONMENT_NAMES), re.IGNORECASE)
 _ENVIRONMENT_SESSION_NAME = re.compile(rf"(?:^|[^A-Za-z0-9]){re.escape(_PRIVATE_ENVIRONMENT_PREFIX)}-")

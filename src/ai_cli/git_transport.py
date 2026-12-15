@@ -13,7 +13,9 @@ line of the form::
 
     <helper-name>: transient: <cause>
 
-where ``<helper-name>`` is letters, digits, ``_``, ``.`` or ``-``. Such a line marks the failure
+where ``<helper-name>`` is letters, digits, ``_``, ``.`` or ``-``, and never ``remote``: git
+prefixes what the server sends over its sideband with ``remote:``, and a server line is not a
+helper's. Such a line marks the failure
 transient, so it is retried, and it outranks git's follow-on "could not read Username" or
 "could not read Password". It never outranks a refusal the remote itself gave:
 "Authentication failed", an HTTP 401 or 403, or a rejected ssh key stops at once.
@@ -28,7 +30,7 @@ from __future__ import annotations
 
 import re
 
-_TRANSIENT_MARKER = re.compile(r"^\s*[A-Za-z0-9_.-]+: transient:.*$", re.MULTILINE)
+_TRANSIENT_MARKER = re.compile(r"^\s*(?!remote:)[A-Za-z0-9_.-]+: transient:.*$", re.MULTILINE)
 _REMOTE_REFUSAL = re.compile(
     r"Authentication failed|Permission denied \(publickey|HTTP Basic: Access denied"
     r"|Invalid username or password|returned error: 40[13]",
@@ -66,3 +68,24 @@ def is_transient(stderr: str) -> bool:
     if auth_refusal(stderr) is not None:
         return False
     return transient_marker(stderr) is not None or bool(_CONNECTION_FAILURE.search(stderr))
+
+
+def remote_refuses_writes(output: str, *, include_forbidden: bool = True) -> bool:
+    if re.search(
+        r"\b(?:auth(?:entication|orization) failed|unauthenticated|unauthorized|"
+        r"(?:bad|invalid|expired) (?:credentials|token)|token (?:is )?(?:invalid|expired)|"
+        r"connection (?:timed out|refused|reset)|could not resolve host)\b",
+        output,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.search(
+        r"\b(?:(?:remote|repo(?:sitory)?) (?:is |was |has been )?(?:read[ -]only|archived)|"
+        r"(?:read[ -]only|archived) (?:remote|repo(?:sitory)?))\b",
+        output,
+        re.IGNORECASE,
+    ):
+        return True
+    return include_forbidden and bool(
+        re.search(r"\b(?:forbidden|(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|returned error)[: =]+403)\b", output, re.I)
+    )

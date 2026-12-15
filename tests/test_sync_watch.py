@@ -2,57 +2,42 @@
 
 import os
 import sys
-import tempfile
-from pathlib import Path
 from unittest.mock import patch
 
 from ai_cli.sync import _acquire_pid_file, _pid_file_path, _release_pid_file
 
 
 class TestPidFileGuard:
-    def test_acquire_when_no_existing_pid_then_writes_current_pid(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("ai_cli.sync._pid_file_path", return_value=Path(tmpdir) / "test.pid"):
-                assert _acquire_pid_file("test") is True
-                pid_path = Path(tmpdir) / "test.pid"
-                assert pid_path.exists()
-                assert int(pid_path.read_text().strip()) == os.getpid()
-
-    def test_acquire_when_stale_pid_then_overwrites(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            pid_path = Path(tmpdir) / "test.pid"
-            pid_path.write_text("99999999")  # PID that doesn't exist
+    def test_given_no_stale_or_live_pid_files_when_acquiring_then_only_a_live_holder_blocks(self, tmp_path):
+        rows = [
+            (None, True),
+            ("99999999", True),  # a PID that does not exist
+            (str(os.getpid()), False),  # our own PID is alive
+        ]
+        wrong = []
+        for i, (existing, acquired) in enumerate(rows):
+            pid_path = tmp_path / f"test-{i}.pid"
+            if existing is not None:
+                pid_path.write_text(existing)
             with patch("ai_cli.sync._pid_file_path", return_value=pid_path):
-                assert _acquire_pid_file("test") is True
-                assert int(pid_path.read_text().strip()) == os.getpid()
+                got = _acquire_pid_file("test")
+            content = pid_path.read_text().strip()
+            if got is not acquired or content != (str(os.getpid()) if acquired else existing):
+                wrong.append((existing, got, content))
+        assert wrong == []
 
-    def test_acquire_when_live_pid_then_returns_false(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            pid_path = Path(tmpdir) / "test.pid"
-            pid_path.write_text(str(os.getpid()))  # Our own PID is alive
+    def test_given_own_taken_over_or_absent_pid_files_when_releasing_then_only_our_own_is_removed(self, tmp_path):
+        own = tmp_path / "own.pid"
+        own.write_text(str(os.getpid()))
+        other = tmp_path / "other.pid"
+        other.write_text(str(os.getpid() + 1))
+        absent = tmp_path / "nonexistent.pid"
+        for pid_path in (own, other, absent):
             with patch("ai_cli.sync._pid_file_path", return_value=pid_path):
-                assert _acquire_pid_file("test") is False
-
-    def test_release_when_pid_exists_then_removes(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            pid_path = Path(tmpdir) / "test.pid"
-            pid_path.write_text(str(os.getpid()))
-            with patch("ai_cli.sync._pid_file_path", return_value=pid_path):
-                _release_pid_file("test")
-                assert not pid_path.exists()
-
-    def test_given_pid_file_taken_over_when_released_then_other_instance_keeps_it(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            pid_path = Path(tmpdir) / "test.pid"
-            pid_path.write_text(str(os.getpid() + 1))
-            with patch("ai_cli.sync._pid_file_path", return_value=pid_path):
-                _release_pid_file("test")
-                assert pid_path.read_text() == str(os.getpid() + 1)
-
-    def test_release_when_no_pid_then_no_error(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("ai_cli.sync._pid_file_path", return_value=Path(tmpdir) / "nonexistent.pid"):
-                _release_pid_file("test")  # Should not raise
+                _release_pid_file("test")  # an absent file must not raise
+        assert not own.exists()
+        assert other.read_text() == str(os.getpid() + 1)
+        assert not absent.exists()
 
     def test_pid_file_path_returns_expected_location(self, monkeypatch, tmp_path):
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))

@@ -7,7 +7,6 @@ import re
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,9 +17,10 @@ import pytest
 from click.testing import CliRunner
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli import config, main, session_enrol, session_naming
+from ai_cli import config, internal_dispatch, main, session_enrol, session_naming, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
+from ai_cli.session_launch import engine_command as launch_engine_command
 
 pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
 
@@ -38,7 +38,7 @@ def live_sessions(tmp_path, monkeypatch, register_repo):
     monkeypatch.setattr(registry, "registry_path", lambda: root / "registry.json")
     cfg = {"machine": {"host_id": "host-a"}}
     monkeypatch.setattr(config, "load_config", lambda **kwargs: cfg)
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     monkeypatch.delenv("AI_HOST", raising=False)
     rows, leaders, metadata = {}, {}, {}
     commands = []
@@ -58,7 +58,7 @@ def live_sessions(tmp_path, monkeypatch, register_repo):
         }
         script = root / "sessions" / f"{name}.sh"
         script.parent.mkdir(exist_ok=True)
-        source = main._engine_script_from_meta(meta)
+        source = launch_engine_command._engine_script_from_meta(meta)
         if legacy:
             # Old supervisors do not acquire a generation. Their launch metadata
             # and exact stable-script invocation still prove the session's origin.
@@ -81,6 +81,7 @@ def live_sessions(tmp_path, monkeypatch, register_repo):
             return subprocess.CompletedProcess(argv, 0, rows[argv[3].removeprefix("=").removesuffix(":")], "")
         pytest.fail(f"unexpected subprocess: {argv[:2]}")
 
+    monkeypatch.setattr("ai_cli.pi_session.provider_requires_model", lambda *a, **k: False)
     monkeypatch.setattr(session_enrol.subprocess, "run", run)
     monkeypatch.setattr(session_enrol.psutil, "Process", lambda pid: SimpleNamespace(cmdline=lambda: leaders[pid]))
     monkeypatch.setattr(session_enrol.os, "kill", lambda *a: pytest.fail("enrolment signalled a process"))
@@ -98,7 +99,7 @@ def test_given_registered_repo_when_rendering_enrolment_script_then_wrong_alias_
     before = script.read_bytes()
     meta = {**live_sessions.meta["c-session-1"], "ai_name": "wrong-1", "session": "c-wrong-1"}
     with pytest.raises(session_naming.NamingConventionError, match="repo alias rule"):
-        main._engine_script_from_meta(meta)
+        launch_engine_command._engine_script_from_meta(meta)
     assert script.read_bytes() == before
     assert not registry.registry_path().exists()
 
@@ -134,7 +135,7 @@ def test_given_windows_text_defaults_when_bulk_enrolled_then_utf8_script_uses_lf
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)[0]["status"] == "registered"
     source = script.read_bytes()
-    assert source == main._engine_script_from_meta(live_sessions.meta["c-session-1"]).encode("utf-8")
+    assert source == launch_engine_command._engine_script_from_meta(live_sessions.meta["c-session-1"]).encode("utf-8")
     assert b"\r\n" not in source
     assert state.valid_boot_recipe(registry.load_registry()["sessions"][0])
 
@@ -142,11 +143,13 @@ def test_given_windows_text_defaults_when_bulk_enrolled_then_utf8_script_uses_lf
 @pytest.mark.usefixtures("windows_text_defaults")
 def test_given_windows_text_defaults_when_template_refreshed_then_utf8_script_uses_lf(live_sessions):
     live_sessions.add()
-    command = click.Command("refresh", callback=lambda: main._handle_internal(["refresh-template", "c-session-1"]))
+    command = click.Command(
+        "refresh", callback=lambda: internal_dispatch.handle_internal(["refresh-template", "c-session-1"])
+    )
     result = CliRunner().invoke(command)
     assert result.exit_code == 0, result.output
     source = Path(result.output.strip()).read_bytes()
-    assert main._engine_script_from_meta(live_sessions.meta["c-session-1"]).encode("utf-8") in source
+    assert launch_engine_command._engine_script_from_meta(live_sessions.meta["c-session-1"]).encode("utf-8") in source
     assert b"\r\n" not in source
 
 
@@ -154,17 +157,21 @@ def test_given_legacy_console_when_refresh_returns_unicode_path_then_utf8_reply(
     live_sessions.add()
     directory = live_sessions.root / "scripts-\u2713"
     directory.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(directory))
+    (directory / "session-meta-c-session-1.json").write_text(
+        (live_sessions.root / "session-meta-c-session-1.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(main._config, "get_xdg_state_home", lambda: directory)
     monkeypatch.setattr(main.sys, "platform", "win32")
     buffer = io.BytesIO()
     with io.TextIOWrapper(buffer, encoding="cp1252") as stream:
         monkeypatch.setattr(main.sys, "stdout", stream)
         with pytest.raises(SystemExit) as exc:
-            main._handle_internal(["refresh-template", "c-session-1"])
+            internal_dispatch.handle_internal(["refresh-template", "c-session-1"])
         assert exc.value.code == 0
         stream.flush()
         reply = buffer.getvalue().decode("utf-8").strip()
-    assert Path(reply).parent == directory
+    assert Path(reply) == directory / "sessions" / "c-session-1.sh"
     assert Path(reply).is_file()
 
 
@@ -186,7 +193,7 @@ def test_given_legacy_supervisor_when_bulk_enrolled_then_valid_local_recipe_with
     assert (record["relaunch"], record["relaunch_set_by"]) == ("auto", "default") and "generation" not in record
     assert record["boot_recipe"]["options"]["is_remote"] is remote
     assert script.read_bytes() != source
-    assert script.read_text(encoding="utf-8") == main._engine_script_from_meta(w.meta[name])
+    assert script.read_text(encoding="utf-8") == launch_engine_command._engine_script_from_meta(w.meta[name])
     assert {cmd[1] for cmd in w.commands} == {"list-sessions", "list-panes"}
 
 
@@ -222,7 +229,7 @@ def test_given_pre_codex_thread_script_when_enrolled_then_only_unchanged_active_
     else:
         assert report["status"] == "registered", report
         assert state.valid_boot_recipe(registry.load_registry()["sessions"][0])
-        assert script.read_text(encoding="utf-8") == main._engine_script_from_meta(w.meta[name])
+        assert script.read_text(encoding="utf-8") == launch_engine_command._engine_script_from_meta(w.meta[name])
 
 
 def test_given_existing_ownership_and_policy_when_bulk_repeated_then_bytes_and_records_survive(live_sessions):
@@ -249,7 +256,7 @@ def test_given_registered_legacy_script_when_bulk_runs_then_script_refreshes_wit
     result = invoke("-a", "-j")
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)[0]["status"] == "already-registered"
-    assert script.read_text(encoding="utf-8") == main._engine_script_from_meta(w.meta["c-session-1"])
+    assert script.read_text(encoding="utf-8") == launch_engine_command._engine_script_from_meta(w.meta["c-session-1"])
     assert registry.registry_path().read_bytes() == before
 
 
@@ -387,7 +394,9 @@ def test_given_upgrade_entry_when_invoked_then_other_live_session_is_enrolled_wi
             ["sessions", "_begin", "c-session-2", "--launch-metadata", json.dumps(w.meta["c-session-2"])],
         )
     elif entry == "refresh":
-        command = click.Command("refresh", callback=lambda: main._handle_internal(["refresh-template", "c-session-2"]))
+        command = click.Command(
+            "refresh", callback=lambda: internal_dispatch.handle_internal(["refresh-template", "c-session-2"])
+        )
         result = CliRunner().invoke(command)
     elif entry == "heartbeat":
 
@@ -397,7 +406,7 @@ def test_given_upgrade_entry_when_invoked_then_other_live_session_is_enrolled_wi
         monkeypatch.setattr("ai_cli.messaging.NATSClient.publish_heartbeat", publish)
         monkeypatch.setattr("ai_cli.session_restart.schedule_auto", lambda *args: None)
         command = click.Command(
-            "heartbeat", callback=lambda: main._handle_internal(["publish-heartbeat", "c-session-1", "{}"])
+            "heartbeat", callback=lambda: internal_dispatch.handle_internal(["publish-heartbeat", "c-session-1", "{}"])
         )
         result = CliRunner().invoke(command)
     else:
@@ -407,7 +416,7 @@ def test_given_upgrade_entry_when_invoked_then_other_live_session_is_enrolled_wi
     assert state.valid_boot_recipe(record) and "generation" not in record
     assert record["relaunch"] == "auto"
     script = w.root / "sessions/c-session-1.sh"
-    assert script.read_text(encoding="utf-8") == main._engine_script_from_meta(w.meta["c-session-1"])
+    assert script.read_text(encoding="utf-8") == launch_engine_command._engine_script_from_meta(w.meta["c-session-1"])
     assert all(cmd[1] in ("list-sessions", "list-panes") for cmd in w.commands)
 
 

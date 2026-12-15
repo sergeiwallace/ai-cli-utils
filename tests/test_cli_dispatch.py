@@ -26,14 +26,10 @@ import pytest
 from conftest import hold_file_lock, is_update_child, run_cli
 
 import ai_cli.main
+import ai_cli.self_update
 from ai_cli.copier_update import CopierUpdateInspection, DeliveredUpdate
-from ai_cli.main import (
-    _auto_update_if_stale,
-    _deploy_cc_config_files,
-    _installed_source_fingerprint,
-    cli,
-    main,
-)
+from ai_cli.main import cli, main
+from ai_cli.self_update import _auto_update_if_stale, _deploy_cc_config_files, _installed_source_fingerprint
 
 
 class TestCmdCopierUpdate:
@@ -148,26 +144,31 @@ class TestInternalRefreshTemplate:
         assert exit_code == 1
         assert "Failed to read session metadata" in stderr
 
-    def test_given_valid_meta_when_refresh_template_then_writes_script_and_exits_0(self, tmp_path):
+    def test_given_valid_meta_when_refresh_template_then_writes_script_and_exits_0(self, tmp_path, monkeypatch):
         meta_path = tmp_path / "session-meta-c-myproject-tst-1.json"
         meta_path.write_text(json.dumps(self._meta("c-myproject-tst-1")))
+        isolated_tmp = tmp_path / "tmpdir"
+        isolated_tmp.mkdir()
+        monkeypatch.setenv("TMPDIR", str(isolated_tmp))
+        monkeypatch.setenv("TEMP", str(isolated_tmp))
+        monkeypatch.setenv("TMP", str(isolated_tmp))
         with (
             patch("ai_cli.config.get_xdg_state_home", return_value=tmp_path),
-            patch("ai_cli.session_script.get_engine_script", return_value="echo hello\n") as mock_get,
+            patch(
+                "ai_cli.session_script.get_engine_script", return_value="#!/usr/bin/env bash\necho hello\n"
+            ) as mock_get,
         ):
             exit_code, stdout, _ = run_cli(["ai", "internal", "refresh-template", "c-myproject-tst-1"])
         assert exit_code == 0
         assert mock_get.called
-        # stdout is the temp path printed by the handler
+        expected_stable = tmp_path / "sessions" / "c-myproject-tst-1.sh"
         printed = stdout.strip()
-        assert printed  # non-empty path
-        # Script file should exist and contain the generated script + self-delete header
-        contents = Path(printed).read_text()
-        assert "#!/usr/bin/env bash" in contents
-        assert "echo hello" in contents
-        assert f'rm -f "{printed}"' in contents
-        # cleanup
-        Path(printed).unlink(missing_ok=True)
+        assert Path(printed) == expected_stable
+        assert expected_stable.is_file()
+        contents = expected_stable.read_text(encoding="utf-8")
+        assert contents == "#!/usr/bin/env bash\necho hello\n"
+        assert "rm -f" not in contents
+        assert list(isolated_tmp.glob("ai-refresh-*")) == []
 
 
 # --- unknown `ai internal` action ---
@@ -210,11 +211,11 @@ class TestClaudeSessionReaperAutoStart:
     @pytest.mark.parametrize("engine", ["c", "g", "p", "cx"])
     def test_given_local_session_launch_when_dispatched_then_reaper_start_is_scheduled(self, engine):
         with (
-            patch("ai_cli.main._ensure_dolt_server"),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main._auto_update_if_stale", return_value=False),
+            patch("ai_cli.session_cli.services._ensure_dolt_server"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
+            patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
             patch("ai_cli.main._tunnel._ensure_nats_tunnel"),
-            patch("ai_cli.main._do_session_launch"),
+            patch("ai_cli.session_launch.launch._do_session_launch"),
             patch("ai_cli.process_manager._start_stale_session_reaper_for_launch") as start_reaper,
         ):
             exit_code, _, _ = run_cli(["ai", engine, "session-1"])
@@ -402,7 +403,7 @@ class TestCliErrorPaths:
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
-        # _handle_internal always sys.exit() internally
+        # handle_internal always sys.exit() internally
         assert exc.value.code == 0
 
     def test_given_click_abort_when_cli_then_exits_1(self):
@@ -410,7 +411,7 @@ class TestCliErrorPaths:
         with (
             patch("sys.argv", ["ai", "c"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.main._cli_group", side_effect=click.exceptions.Abort()),
         ):
             with pytest.raises(SystemExit) as exc:
@@ -427,7 +428,7 @@ class TestCliErrorPaths:
         with (
             patch("sys.argv", ["ai", "c"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.main._cli_group", side_effect=exc_obj),
         ):
             with pytest.raises(SystemExit) as exc:
@@ -462,7 +463,7 @@ class TestReconnectTransportError:
         with (
             patch("sys.argv", ["ai", "reconnect"]),
             patch("ai_cli.config.load_config", return_value=config),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch("ai_cli.config.get_xdg_state_home", return_value=state_dir),
             patch("subprocess.run", side_effect=fake_run),
         ):
@@ -490,12 +491,12 @@ class TestAutoUpdateLockfile:
         with (
             # A live peer holds the update lock for the whole call.
             hold_file_lock(state_dir / "last_install_fingerprint.lock"),
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=state_dir),
             patch("subprocess.run", side_effect=fake_run) as mock_run,
             patch("shutil.which", return_value="/usr/bin/ai"),
-            patch("ai_cli.main._PEER_UPDATE_WAIT_SECONDS", 0.05),
-            patch("ai_cli.main._PEER_UPDATE_POLL_SECONDS", 0.01),
+            patch("ai_cli.self_update._PEER_UPDATE_WAIT_SECONDS", 0.05),
+            patch("ai_cli.self_update._PEER_UPDATE_POLL_SECONDS", 0.01),
         ):
             updated = _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
         # The source is unstamped (so stale), but this worker must not run the
@@ -519,7 +520,7 @@ class TestAutoUpdateLockfile:
         def fake_run(cmd, **kwargs):
             return MagicMock(returncode=0, stdout="", stderr="")
 
-        real_try_lock = ai_cli.main._try_lock
+        real_try_lock = ai_cli.self_update._try_lock
 
         def fake_try_lock(lock_file):
             acquired = real_try_lock(lock_file)
@@ -528,11 +529,11 @@ class TestAutoUpdateLockfile:
             return acquired
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=state_dir),
             patch("subprocess.run", side_effect=fake_run) as mock_run,
             patch("shutil.which", return_value="/usr/bin/ai"),
-            patch("ai_cli.main._try_lock", side_effect=fake_try_lock),
+            patch("ai_cli.self_update._try_lock", side_effect=fake_try_lock),
         ):
             _auto_update_if_stale({"deploy": {"project_path": str(tmp_path)}})
 
@@ -554,7 +555,7 @@ class TestAutoUpdateLockfile:
             return head if "rev-parse" in cmd else update
 
         with (
-            patch("ai_cli.main._find_aicli_project_path", return_value=tmp_path),
+            patch("ai_cli.self_update._find_aicli_project_path", return_value=tmp_path),
             patch("ai_cli.config.get_xdg_state_home", return_value=state_dir),
             patch("subprocess.run", side_effect=fake_run),
             patch("shutil.which", return_value="/usr/bin/ai"),
@@ -573,8 +574,8 @@ class TestSessionAutoUpdateRestart:
         with (
             patch("sys.argv", ["ai", "c", "session-1"]),
             patch("ai_cli.config.load_config", return_value={}),
-            patch("ai_cli.main.trigger_background_update"),
-            patch("ai_cli.main._auto_update_if_stale", return_value=True),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
+            patch("ai_cli.self_update._auto_update_if_stale", return_value=True),
             patch("shutil.which", return_value="/usr/bin/ai"),
             patch("os.execvp", side_effect=SystemExit(0)) as execvp,
         ):
@@ -658,7 +659,7 @@ class TestSessionLaunchExtraArgsName:
             patch("sys.argv", ["ai", "c", "-R", "--", "myname"]),
             patch("ai_cli.config.load_config", return_value={"remote": {}}),
             patch("ai_cli.session.get_project_prefix", return_value="test-project"),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
         ):
             with pytest.raises(SystemExit) as exc:
                 cli()
@@ -674,7 +675,7 @@ class TestRemoteLaunchWithNoRemoteHost:
             patch("sys.argv", ["ai", "c", "1", "-R"]),
             patch("ai_cli.config.load_config", return_value={"remote": {}}),
             patch("ai_cli.session.get_project_prefix", return_value="test-project"),
-            patch("ai_cli.main.trigger_background_update"),
+            patch("ai_cli.session_cli.install.trigger_background_update"),
             patch.dict(os.environ, {"AI_HOST": "build-host-a"}),
         ):
             with pytest.raises(SystemExit) as exc:

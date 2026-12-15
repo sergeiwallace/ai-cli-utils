@@ -248,6 +248,8 @@ def _file_recovery_issue(
     conflicts: list[str],
     template_range: str,
     failure_output: str | None = None,
+    *,
+    failure_label: str = "Push failure output:",
 ) -> str | UnfiledRecoveryIssue:
     """Create an issue or comment on the matching open issue using a body file.
 
@@ -265,7 +267,7 @@ def _file_recovery_issue(
     title = f"{marker} Resolve failed template update"
     header = f"Backup anchor: {ref}\n"
     if failure_output:
-        header += "Push failure output:\n"
+        header += f"{failure_label}\n"
         details = failure_output
         if details.startswith("Backup anchor location: "):
             location, newline, diagnostics = details.partition("\n")

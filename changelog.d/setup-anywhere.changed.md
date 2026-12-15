@@ -1,0 +1,1 @@
+- `ai setup` now checks the native tools (direnv, tmux and zsh) wherever it runs and succeeds outside a clone of this repository, reporting the CLAUDE.md step as skipped instead of exiting 1.

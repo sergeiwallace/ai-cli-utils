@@ -1,0 +1,1 @@
+- `ai update`, `ai deploy` and the session-launch auto-update moved out of `main.py` into a module of their own, `ai_cli.self_update`. Behaviour is unchanged.

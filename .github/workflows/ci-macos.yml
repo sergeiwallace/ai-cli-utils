@@ -1,8 +1,8 @@
 name: CI (macOS)
 
-# The macOS half of CI, split out of ci.yml so that each operating system's run is
-# cancelled and re-run on its own. Job names, and so the required `test-macos` check,
-# are unchanged, and the triggers are the same as ci.yml's.
+# The macOS half of CI, split out of ci.yml; job names and the required `test-macos` check
+# are unchanged. No push-to-main trigger: the merge queue already ran it on that tree
+# (docs/procedures/github-actions-status.md, "macOS runs once on the merge path").
 #
 # Every job's `runs-on` follows the hosted-first fallback contract with the OS key
 # `macos`: attempt 1 always asks for the GitHub-hosted label, and a later attempt of a
@@ -12,8 +12,6 @@ name: CI (macOS)
 # job runs the steps it always ran. docs/procedures/github-actions-status.md describes
 # the contract, and tests/test_ci_runner_fallback_contract.py pins it.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -23,8 +21,8 @@ permissions:
   contents: read
 
 # A newer push to a pull request cancels that pull request's older run of this
-# workflow. Any other event gets a group of its own, so a push to main never cancels
-# or waits on another run.
+# workflow. Any other event gets a group of its own, so a scheduled or dispatched run
+# never cancels or waits on another run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -61,7 +59,7 @@ jobs:
           UV_NO_MODIFY_PATH: "1"
           UV_DISABLE_UPDATE: "1"
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          curl -LsSf --retry 3 https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
           sh "$RUNNER_TEMP/uv-installer.sh"
           "$UV_INSTALL_DIR/uv" --version
           echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
@@ -170,7 +168,7 @@ jobs:
       # so this step going missing shows as red, never as a smaller green run.
       - name: Install Dolt
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/dolt.tar.gz" https://github.com/dolthub/dolt/releases/download/v2.3.4/dolt-darwin-arm64.tar.gz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/dolt.tar.gz" https://github.com/dolthub/dolt/releases/download/v2.3.4/dolt-darwin-arm64.tar.gz
           tar -xzf "$RUNNER_TEMP/dolt.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/dolt-darwin-arm64/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/dolt-darwin-arm64/bin/dolt" version
@@ -182,7 +180,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: select-plan
-      - run: ${CI_TEST_WRAPPER:-} uv run pytest --tb=short -q ${SELECT_PLAN_ARGS:-} -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --ci-shard-durations=config/test-durations-macos-tests.json --durations=15 --junitxml=junit.xml
+      - run: ${CI_TEST_WRAPPER:-} uv run pytest --tb=short -q ${SELECT_PLAN_ARGS:-} -p pytest_session_deadline --session-deadlines=config/ci-session-deadlines.toml -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --ci-shard-durations=config/test-durations-macos-tests.json --durations=15 --junitxml=junit.xml
         env:
           SELECT_PLAN_ARGS: ${{ needs.plan.outputs.mode == 'selected' && '-p pytest_select_plan --select-plan=select-plan.json' || '' }}
       - if: always()
@@ -224,7 +222,7 @@ jobs:
           UV_NO_MODIFY_PATH: "1"
           UV_DISABLE_UPDATE: "1"
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          curl -LsSf --retry 3 https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
           sh "$RUNNER_TEMP/uv-installer.sh"
           "$UV_INSTALL_DIR/uv" --version
           echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"

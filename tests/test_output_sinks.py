@@ -29,7 +29,8 @@ from test_output_datetime import _at, _Clock
 
 from ai_cli import config as _config
 from ai_cli import output as _out
-from ai_cli.main import _REMOTE_SHELL_PROBE_CMD, cli
+from ai_cli.main import cli
+from ai_cli.session_launch.remote import _REMOTE_SHELL_PROBE_CMD
 
 pytestmark = [
     pytest.mark.usefixtures("refuse_the_hosts_naming_registry"),
@@ -102,12 +103,12 @@ def _launch(capsys, dolt_script, dolt_reply: str, *, argv=("ai", "c", "-R", "2")
         patch("ai_cli.main.sys.platform", "linux"),
         patch("ai_cli.main.shutil.which", return_value="/usr/bin/tmux"),
         patch("ai_cli.config.load_config", return_value=config),
-        patch("ai_cli.main.load_config", return_value=config),
+        patch("ai_cli.session_cli.services.load_config", return_value=config),
         patch("ai_cli.session.get_project_prefix", return_value="myproject"),
         patch("ai_cli.session.is_current_project_resolved", return_value=True),
         patch("ai_cli.config.get_project_aliases", return_value={}),
         patch("ai_cli.config.get_current_project_name", return_value="myproject"),
-        patch("ai_cli.main.trigger_background_update"),
+        patch("ai_cli.session_cli.install.trigger_background_update"),
         patch("ai_cli.main._session_registry.track_launch", side_effect=track_launch),
         patch("ai_cli.iterm2._assign_iterm2_color_slot", return_value=None),
         patch("ai_cli.iterm2._emit_iterm2_profile_setup"),

@@ -293,3 +293,74 @@ def test_given_an_autouse_fixture_whose_non_docstring_string_changes_when_planne
     assert code == 1
     assert data["mode"] == "failed"
     assert "_quiet_updates, an autouse fixture" in global_detail(data, "tests/conftest.py")
+
+
+FLAG_HELPER = "\n\ndef flag_value():\n    return FLAG\n"
+LOCAL_FLAG_HELPER = "\n\ndef flag_value():\n    from myapp.deep import FLAG\n\n    return FLAG\n"
+PART_HELPER = "\n\ndef part_value():\n    return part()\n"
+LOCAL_PART_HELPER = "\n\ndef part_value():\n    from myapp.whole import part\n\n    return part()\n"
+TOP_IMPORT_ANCHOR = "from myapp.main import PROBE_CMD\n"
+
+
+def with_top_import(line: str, helper: str) -> str:
+    return CONFTEST_TEXT.replace(TOP_IMPORT_ANCHOR, TOP_IMPORT_ANCHOR + line, 1) + helper
+
+
+@pytest.fixture
+def imports_repo(tmp_path: Path) -> Path:
+    conftest = with_top_import("from myapp.deep import FLAG\nfrom myapp.whole import part\n", FLAG_HELPER + PART_HELPER)
+    files = {
+        **EDIT_FILES,
+        "tests/conftest.py": conftest,
+        "tests/test_flag.py": "from conftest import flag_value\n\n\ndef test_flag():\n    assert flag_value()\n",
+        "tests/test_part.py": "from conftest import part_value\n\n\ndef test_part():\n    assert part_value() == 1\n",
+    }
+    return init(tmp_path / "myproject", files)
+
+
+def test_given_a_deleted_conftest_import_whose_module_stays_loaded_when_planned_then_the_tests_naming_it_are_selected(
+    imports_repo: Path,
+):
+    conftest = with_top_import("from myapp.whole import part\n", LOCAL_FLAG_HELPER + PART_HELPER)
+    commit(imports_repo, {"tests/conftest.py": conftest})
+
+    code, data, result = plan(imports_repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert data["global_impact"] == []
+    assert "tests/test_flag.py" in selected(data)
+    assert "tests/test_part.py" not in selected(data)
+
+
+def test_given_a_deleted_conftest_import_whose_module_drops_out_when_planned_then_it_fails_closed_as_global(
+    imports_repo: Path,
+):
+    conftest = with_top_import("from myapp.deep import FLAG\n", FLAG_HELPER + LOCAL_PART_HELPER)
+    commit(imports_repo, {"tests/conftest.py": conftest})
+
+    code, data, result = plan(imports_repo)
+
+    assert code == 1, result.stderr
+    assert data["mode"] == "failed"
+    assert "import-time code changed" in global_detail(data, "tests/conftest.py")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (TOP_IMPORT_ANCHOR, TOP_IMPORT_ANCHOR + "from myapp.deep import FLAG\n"),
+        ("from unittest.mock import patch\n", ""),
+    ],
+    ids=["added-import", "deleted-import-outside-the-repository"],
+)
+def test_given_an_added_or_unresolvable_conftest_import_when_planned_then_it_fails_closed_as_global(
+    repo: Path, old: str, new: str
+):
+    commit(repo, conftest_change(old, new))
+
+    code, data, result = plan(repo)
+
+    assert code == 1, result.stderr
+    assert data["mode"] == "failed"
+    assert "import-time code changed" in global_detail(data, "tests/conftest.py")

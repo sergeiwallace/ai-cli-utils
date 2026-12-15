@@ -32,7 +32,7 @@ from pathlib import Path
 
 import psutil
 import pytest
-from conftest import tmux_runnable
+from conftest import TMUX_ISOLATION_PARENT, tmux_runnable
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from legacy_run_state import legacy_run_state_helpers  # noqa: F401  (autouse fixture)
 from process_ownership import watch_tmux_directory
@@ -86,7 +86,7 @@ def _lines(path: Path) -> list[str]:
 def tmux_socket(monkeypatch):
     if not _TMUX_RUNNABLE:
         pytest.skip(_TMUX_SKIP_REASON)
-    sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-")
+    sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-", dir=TMUX_ISOLATION_PARENT)
     monkeypatch.setenv("XDG_RUNTIME_DIR", sock_dir)
     sock = f"{sock_dir}/tmux.sock"
     with watch_tmux_directory(Path(sock_dir)):
@@ -167,6 +167,30 @@ def _pane(sock: str, session: str) -> str:
     ).stdout
 
 
+def _every_pane(sock: str) -> str:
+    listed = subprocess.run(
+        [
+            "tmux",
+            "-S",
+            sock,
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_name}:#{pane_id} dead=#{pane_dead} #{pane_current_command}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode:
+        return f"no tmux server on {sock}: {listed.stderr.strip()}"
+    panes = []
+    for row in listed.stdout.splitlines():
+        pane_id = row.split()[0].partition(":")[2]
+        panes.append(f"{row}\n{_pane(sock, pane_id).rstrip()}")
+    return "\n".join(panes) or "no panes"
+
+
 def _release(pids: list[int]) -> None:
     """Teardown for anything a failing test left stopped: continue it, then end it."""
     for pid in pids:
@@ -233,7 +257,7 @@ def test_given_session_whose_pane_foreground_is_stopped_when_ai_c_reattaches_the
 
     if not _TMUX_RUNNABLE:
         pytest.skip(_TMUX_SKIP_REASON)
-    sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-attach-")
+    sock_dir = tempfile.mkdtemp(prefix="ai-cli-ctrlz-attach-", dir=TMUX_ISOLATION_PARENT)
     sock = f"{sock_dir}/tmux.sock"
     agent_pid_file, resumed = tmp_path / "agent-pid", tmp_path / "resumed"
     # The production shape, not a simplification of it: the pane leader stays
@@ -264,7 +288,9 @@ def test_given_session_whose_pane_foreground_is_stopped_when_ai_c_reattaches_the
         agent_pid = 0
         try:
             _drive_launch_against_real_tmux(sock, tmp_path, name="1", script_body=body)
-            assert _wait_for(lambda: bool(_lines(agent_pid_file))), "the pane's agent never started"
+            assert _wait_for(lambda: bool(_lines(agent_pid_file))), (
+                f"the pane's agent never started: {_every_pane(sock)}"
+            )
             agent_pid = int(_lines(agent_pid_file)[0])
             assert _wait_for(lambda: _state(agent_pid) == "T"), f"the agent never stopped: {_state(agent_pid)!r}"
             time.sleep(1)
@@ -359,7 +385,7 @@ def test_given_session_record_for_a_process_suspended_in_its_terminal_when_liven
     what tells them apart: a group that still owns its terminal's foreground was
     suspended in place.
     """
-    from ai_cli.main import _cc_session_is_live
+    from ai_cli.session_launch.claude_resume import _cc_session_is_live
 
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     session_id = "dddddddd-0000-4000-8000-0000000000d4"
@@ -388,8 +414,8 @@ def test_given_suspended_session_continued_after_liveness_classified_it_when_che
     interleaving is forced by continuing the real group the moment the real
     classification returns; nothing about the process or its terminal is faked.
     """
-    from ai_cli.main import _cc_session_is_live
     from ai_cli.process_probe import probe_for
+    from ai_cli.session_launch.claude_resume import _cc_session_is_live
 
     probe_class = type(probe_for())
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
@@ -421,7 +447,7 @@ def test_given_suspended_session_continued_after_liveness_classified_it_when_che
 _LAUNCHER_IN_A_TERMINAL = """
 import json, os, signal, sys, time
 from pathlib import Path
-from ai_cli.main import _cc_session_is_live
+from ai_cli.session_launch.claude_resume import _cc_session_is_live
 
 def stat(pid):
     try:

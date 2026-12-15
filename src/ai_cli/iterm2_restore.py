@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import iterm2 as _iterm2
 from . import session_registry as _session_registry
+from . import session_run_state as _state
 
 IT2_PATH = Path("/Applications/iTerm.app/Contents/Resources/utilities/it2")
 #: Bound on each AppleScript call; iTerm2 that does not answer in this long stops the run.
@@ -92,10 +93,14 @@ def _skip_rule(record: dict, settings: dict, only: str | None) -> str | None:
     for glob in settings["exclude"]:
         if fnmatch.fnmatchcase(name, glob):
             return f"exclude glob {glob!r} matches"
-    if kind == "remote" and settings["remote_hosts"]:
-        alias = _session_registry._remote_alias(record) or ""
-        if alias not in settings["remote_hosts"]:
-            return f"remote_hosts does not list {alias!r}"
+    if kind == "remote":
+        remote = record.get("remote")
+        if not isinstance(remote, dict) or not remote.get("session"):
+            return "remote session unknown; re-dial it by hand"
+        if settings["remote_hosts"]:
+            alias = _session_registry._remote_alias(record) or ""
+            if alias not in settings["remote_hosts"]:
+                return f"remote_hosts does not list {alias!r}"
     return None
 
 
@@ -215,7 +220,7 @@ def _relaunch_target(record: dict) -> tuple:
 
 
 def _placed(
-    selected: list[_Entry], settings: dict, startup: bool, echo: Callable[[str], None]
+    selected: list[_Entry], settings: dict, startup: bool, echo: Callable[[str], None], boot_settings: dict | None
 ) -> tuple[list[_Entry], list[_Entry]]:
     """Choose the existing pane each session goes back into; return (to restore, skipped).
 
@@ -266,6 +271,13 @@ def _placed(
         elif not fill:
             reason = "fill_arrangement = false; restore opens no new tab"
         elif tty and tty in idle and tty not in claimed:
+            if (
+                boot_settings is not None
+                and (reason := _startup_relaunch_veto(record, boot_settings))
+                and (record.get("kind") != "local" or _session_registry._local_session_alive(chosen.name) is not True)
+            ):
+                skipped.append(_Entry(record, "skipped", reason))
+                continue
             claimed.add(tty)
             chosen_targets[target] = chosen.name
             placements[id(chosen)] = _Entry(record, "restore", _where(panes[tty]), tty)
@@ -277,6 +289,12 @@ def _placed(
     return entries, skipped
 
 
+def _startup_relaunch_veto(record: dict, boot_settings: dict) -> str | None:
+    if _state.cause(record) == "manual_exit":
+        return "cause=manual_exit; finalized exit forbids startup relaunch"
+    return _state.boot_family_veto(record, boot_settings)
+
+
 def _shell_command(record: dict, cause: str | None = None) -> str:
     """The text typed into the pane: ``cd <cwd> && [AI_CLI_LAUNCH_REASON=<cause>] <relaunch_argv>``.
 
@@ -284,8 +302,8 @@ def _shell_command(record: dict, cause: str | None = None) -> str:
     reason prefixes the ``ai`` command itself, so it is in that process's environment.
     """
     command = shlex.join(str(part) for part in record.get("relaunch_argv") or [])
-    if cause:
-        command = f"{LAUNCH_REASON_VAR}={shlex.quote(cause)} {command}"
+    if cause or record.get("generation"):
+        command = f"{LAUNCH_REASON_VAR}={shlex.quote(cause or 'terminal_restore')} {command}"
     cwd = record.get("cwd")
     return f"cd {shlex.quote(str(cwd))} && {command}" if cwd else command
 
@@ -423,6 +441,8 @@ def restore(
     if sys.platform != "darwin":
         echo("restore is macOS/iTerm2 only")
         return 0
+    from . import session_run_state as state
+
     config = _iterm2.load_persistence_config()
     disabled = _disabled_by(config, startup)
     if disabled is not None:
@@ -432,6 +452,10 @@ def restore(
     settings = config["restore"]
     relaunch = settings["relaunch"]
     previewing = dry_run or (settings["confirm"] and not startup)
+    try:
+        boot_settings = _state.settings(read_only=True) if startup and relaunch["on_terminal_reopen"] else None
+    except ValueError as exc:
+        raise _iterm2.PersistenceConfigError(str(exc)) from exc
 
     # The sweep: a record proved dead with no exit cause gets one before anything is
     # filtered. A record whose session is alive is never classified (it is re-attached).
@@ -440,7 +464,7 @@ def restore(
     now = _session_registry._now()
     swept: list[dict] = []
     for record, reason in dead:
-        if record.get("exit") is None:
+        if record.get("exit") is None and not state.full_exit(record):
             record["exit"] = _swept_exit(record, reason, boot_id, now)
             swept.append(record)
             verb = "would record exit" if previewing else "exit recorded"
@@ -461,9 +485,17 @@ def restore(
 
     causes: dict[str, str] = {}
     filtered: list[_Entry] = []
+    retained: list[_Entry] = []
     for record, _ in dead:
+        if boot_settings is not None and (rule := _startup_relaunch_veto(record, boot_settings)) is not None:
+            retained.append(_Entry(record, "skipped", rule))
+            continue
         cause = _exit_cause(record)
-        rule = _relaunch_rule(cause, relaunch["scenarios"])
+        rule = (
+            "full exit blocks terminal restore"
+            if state.full_exit(record)
+            else _relaunch_rule(cause, relaunch["scenarios"])
+        )
         if rule is None:
             causes[record.get("id")] = cause
         else:
@@ -472,7 +504,14 @@ def restore(
     snapshot = _session_registry.load_registry()["sessions"]
     if not snapshot:
         echo(f"sessions: none recorded in {_session_registry.registry_path()}")
-    live = [r for r in snapshot if r.get("id") not in dead_ids]
+    live = []
+    for record in snapshot:
+        if record.get("id") in dead_ids:
+            continue
+        if state.full_exit(record):
+            filtered.append(_Entry(record, "skipped", "full exit blocks terminal restore"))
+        else:
+            live.append(record)
     relaunchable = live + [r for r, _ in dead if r.get("id") in causes]
     selected, skipped = _select(relaunchable, settings, only)
     # D-12 (c): at --startup the default arrangement opens only on a cold start. A session
@@ -486,13 +525,13 @@ def restore(
     wants_arrangement = bool(name) and "arrangement" in settings["mode"]
 
     if previewing:
-        entries, already_open = _placed(selected, settings, startup, echo)
+        entries, already_open = _placed(selected, settings, startup, echo, boot_settings)
         if wants_arrangement:
             echo(_arrangement_plan(name, settings, survivors))
         for entry in entries:
             command = _shell_command(entry.record, causes.get(entry.record.get("id")))
             echo(f"{entry.name}: would restore ({entry.detail}): {command}")
-        for entry in already_open + skipped + filtered:
+        for entry in already_open + skipped + filtered + retained:
             echo(_line(entry))
         if dry_run:
             return 0
@@ -500,18 +539,27 @@ def restore(
             echo("restore cancelled; nothing changed")
             return 0
         commit_sweep()
-    _session_registry.remove(e.record.get("id") for e in filtered)
+    _session_registry.remove(e.record.get("id") for e in filtered if not state.full_exit(e.record))
 
     if wants_arrangement and survivors:
         echo(_not_reopened(name, survivors))
     elif wants_arrangement:
         echo(_restore_arrangement(name, settings["use_it2"]))
-    entries, not_placed = _placed(selected, settings, startup, echo)
+    entries, not_placed = _placed(selected, settings, startup, echo, boot_settings)
     for index, entry in enumerate(entries):
         if index:
             time.sleep(settings["stagger_seconds"])
         cause = causes.get(entry.record.get("id"))
         text = _shell_command(entry.record, cause)
+        current = next(
+            (row for row in _session_registry.load_registry()["sessions"] if row.get("id") == entry.record.get("id")),
+            {},
+        )
+        if state.full_exit(current) or (
+            entry.record.get("generation") and (entry.record["generation"] != current.get("generation"))
+        ):
+            echo(_line(_Entry(entry.record, "skipped", "full exit or changed generation blocks terminal restore")))
+            continue
         # Seconds can pass between the plan and this write; a pane where a session has
         # started since is a live session, and typing into it would be read as its input.
         if entry.tty not in _idle_shell_ttys():
@@ -530,6 +578,6 @@ def restore(
         if cause:
             entry.detail += f"; cause={cause}"
         echo(_line(entry))
-    for entry in not_placed + skipped + filtered:
+    for entry in not_placed + skipped + filtered + retained:
         echo(_line(entry))
     return 0

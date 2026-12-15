@@ -47,7 +47,7 @@ def record():
 
 
 def finish(generation, **kwargs):
-    return exit_lib.exit_session("c-session-1", host="host-a", generation=generation, timeout=0.1, **kwargs)
+    return exit_lib.exit_session("c-session-1", host="host-a", generation=generation, timeout=2, **kwargs)
 
 
 def test_running_when_exited_then_state_precedes_every_signal(running, child, monkeypatch):

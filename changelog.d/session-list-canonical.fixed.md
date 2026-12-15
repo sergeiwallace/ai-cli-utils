@@ -1,0 +1,1 @@
+- Session listings keep an explicitly configured host ID, show each session once, and flag old peer snapshots. The all-sessions view includes canonical sessions without a run-state record.

@@ -309,7 +309,7 @@ def test_given_an_interruption_before_tasks_when_reported_then_pending_tasks_are
 def test_given_chief_registration_written_before_registry_when_retried_then_registry_finishes(slot, monkeypatch):
     from test_session_migrate import _assert_chief_names_new, _seed_chief
 
-    from ai_cli import chief_of_staff as chief
+    from ai_cli import firstmate as chief
 
     records = _seed_chief()
     real = chief._write_private_json

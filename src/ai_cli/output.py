@@ -97,7 +97,7 @@ class Tag(StrEnum):
     COLOR = "color"
     CONFIG = "config"
     COPIER = "copier"
-    COS = "cos"
+    FIRSTMATE = "firstmate"
     DAEMON = "daemon"
     DELETE = "delete"
     DOCTOR = "doctor"
@@ -151,6 +151,8 @@ class Untagged(StrEnum):
     TERMINAL_CONTROL = "a terminal escape sequence, not a line"
     TABLE = "an aligned table a person reads; a tag on each row would break its columns"
     CAPABILITY = "a capability token a deployment's probe matches as a whole line"
+    LOG_FILE = "a stored log file's own lines, printed as they were written"
+    RETIRE_IDENTITY = "the exact retirement outcome a session manager parses"
 
 
 class Level(StrEnum):
@@ -911,12 +913,15 @@ def ask(tag: Tag, op: str, prompt: str, *, err: bool = False) -> str:
 
 
 def click_failure(exc: click.ClickException) -> None:
-    """Render a Click usage or command error as ``[cli]`` lines on stderr."""
+    """Render a Click usage or command error as ``[cli]`` lines on stderr.
+
+    Only a usage error is tagged ``usage``: any other failure is the command's own, not how it was typed.
+    """
     if isinstance(exc, click.UsageError) and exc.ctx is not None:
         emit(Tag.CLI, "usage", exc.ctx.get_usage(), err=True)
         if exc.ctx.command.get_help_option(exc.ctx) is not None:
             emit(Tag.CLI, "usage", f"Try '{exc.ctx.command_path} {exc.ctx.help_option_names[0]}' for help.", err=True)
-    error(Tag.CLI, "usage", exc.format_message())
+    error(Tag.CLI, "usage" if isinstance(exc, click.UsageError) else "general", exc.format_message())
 
 
 def stream_is_tty(*, err: bool = False, file: TextIO | None = None) -> bool:
@@ -942,40 +947,140 @@ def raw(reason: Untagged, text: str, *, err: bool = False, file: TextIO | None =
         stream.flush()
 
 
+def _interactive() -> bool:
+    """Whether a person reads stdout: both stdin and stdout are a terminal."""
+    return sys.stdin.isatty() and stream_is_tty()
+
+
+def page(reason: Untagged, text: str) -> None:
+    """Write ``text`` untagged, through Click's pager when a person reads it at a terminal.
+
+    For text longer than a screen, such as the complete help or a stored log. The pager
+    is ``$PAGER``, else ``less`` or ``more`` on every platform; piped or redirected, the
+    text is written as :func:`raw` writes it.
+    """
+    if not isinstance(reason, Untagged):
+        raise TypeError(f"untagged output needs an ai_cli.output.Untagged reason, got {reason!r}")
+    if not _interactive():
+        raw(reason, text)
+        return
+    import click
+
+    with _lock:
+        _close_open_lines()
+    click.echo_via_pager(f"{text}\n")
+
+
 #: Width a table renders at when it is not written to a terminal, so a piped row never wraps.
 _UNBOUNDED_TABLE_WIDTH = 100_000
 
 
-def table(headers: Sequence[str], groups: Sequence[Sequence[Sequence[str]]], *, file: TextIO | None = None) -> None:
-    """Print ``groups`` of rows as one ``rich.table`` with a header row and a rule between groups.
+_CONTINUED = " \\"
 
-    Written untagged and without colour. On a terminal the table fits its width; on a pipe
-    it is as wide as its longest row, so each row stays one line for ``grep``.
-    """
-    import shutil
 
+def _render_table(
+    headers: Sequence[str],
+    groups: Sequence[Sequence[Sequence[str]]],
+    columns: Sequence[int],
+    width: int,
+    titles: Sequence[str] | None,
+    keep: int | None = None,
+) -> list[str]:
+    """The lines of ``columns`` as one table; the ``keep`` column holds its full width while others fold."""
     from rich import box
     from rich.console import Console
     from rich.table import Table
     from rich.text import Text
 
-    stream = _stream(False, file)
-    width = shutil.get_terminal_size().columns if _is_tty(stream) else _UNBOUNDED_TABLE_WIDTH
-    console = Console(
-        file=stream, width=width, color_system=None, markup=False, highlight=False, emoji=False, legacy_windows=False
-    )
+    console = Console(width=width, color_system=None, markup=False, highlight=False, emoji=False, legacy_windows=False)
     grid = Table(box=box.SIMPLE_HEAD, show_edge=False, pad_edge=False)
-    for header in headers:
-        grid.add_column(Text(header), overflow="fold")
-    for group in groups:
+    for column in columns:
+        grid.add_column(Text(headers[column]), overflow="fold", no_wrap=column == keep)
+    for number, group in enumerate(groups):
+        if titles is not None:
+            grid.add_row(Text(titles[number]), *(Text("") for _ in columns[1:]))
         for index, row in enumerate(group):
-            grid.add_row(*(Text(cell) for cell in row), end_section=index == len(group) - 1)
+            grid.add_row(*(Text(row[column]) for column in columns), end_section=index == len(group) - 1)
     with console.capture() as captured:
         console.print(grid)
     lines = [line.rstrip() for line in captured.get().splitlines()]
     while lines and not lines[-1]:
         lines.pop()
-    raw(Untagged.TABLE, "\n".join(lines), file=stream)
+    return lines
+
+
+def _column_blocks(
+    headers: Sequence[str],
+    groups: Sequence[Sequence[Sequence[str]]],
+    width: int,
+    repeat: int,
+    titles: Sequence[str] | None,
+) -> list[list[int]]:
+    """Columns packed, in order, into blocks no wider than ``width``, every block holding ``repeat``.
+
+    The first block keeps ``repeat`` where the order puts it when it lands there, and starts with it
+    otherwise; every later block starts with it.
+    """
+    from rich.cells import cell_len
+
+    def natural(columns: Sequence[int]) -> int:
+        lines = _render_table(headers, groups, columns, _UNBOUNDED_TABLE_WIDTH, titles)
+        return max((cell_len(line) for line in lines), default=0)
+
+    def led(columns: list[int]) -> list[int]:
+        return columns if repeat in columns else [repeat, *columns]
+
+    every = list(range(len(headers)))
+    if natural(every) <= width:
+        return [every]
+    budget = width - len(_CONTINUED)
+    blocks: list[list[int]] = []
+    current: list[int] = []
+    for column in every:
+        if column == repeat and blocks:
+            continue
+        if any(c != repeat for c in current) and natural(led([*current, column])) > budget:
+            blocks.append(led(current))
+            current = [repeat]
+        if column not in current:
+            current.append(column)
+    blocks.append(led(current))
+    return blocks
+
+
+def table(
+    headers: Sequence[str],
+    groups: Sequence[Sequence[Sequence[str]]],
+    *,
+    repeat: int | None = None,
+    titles: Sequence[str] | None = None,
+    file: TextIO | None = None,
+) -> None:
+    """Print ``groups`` of rows as a ``rich.table`` with a header row and a rule between groups.
+
+    Written untagged and without colour. ``titles``, one per group, each print on a row of their
+    own above the group. On a pipe the table is as wide as its longest row, so each row stays one
+    line for ``grep``. On a terminal narrower than the table, the columns split into blocks printed
+    one under another, the way pandas prints a wide DataFrame: every block holds the ``repeat``
+    column (the first column when None), each later block starts with it, and each header but the
+    last ends in `` \\`` at the block's right edge.
+    """
+    import shutil
+
+    from rich.cells import cell_len
+
+    stream = _stream(False, file)
+    width = shutil.get_terminal_size().columns if _is_tty(stream) else _UNBOUNDED_TABLE_WIDTH
+    identity = 0 if repeat is None else repeat
+    blocks = _column_blocks(headers, groups, width, identity, titles)
+    rendered = []
+    for number, columns in enumerate(blocks, start=1):
+        block_width = width if len(blocks) == 1 else width - len(_CONTINUED)
+        lines = _render_table(headers, groups, columns, block_width, titles, identity if len(blocks) > 1 else None)
+        if number < len(blocks) and lines:
+            lines[0] = lines[0] + " " * (max(cell_len(line) for line in lines) - cell_len(lines[0])) + _CONTINUED
+        rendered.append("\n".join(lines))
+    raw(Untagged.TABLE, "\n\n".join(rendered), file=stream)
 
 
 def _parse_record(line: str) -> Record | None:

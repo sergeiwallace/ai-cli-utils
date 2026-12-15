@@ -1,0 +1,1 @@
+- `ai tunnel start` now forwards to `127.0.0.1` instead of `localhost`. A service listening on IPv4 loopback only no longer makes the far sshd try `::1` first and log a refused connection before every successful one.

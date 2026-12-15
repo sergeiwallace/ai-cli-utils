@@ -195,9 +195,14 @@ even when a bridge id exists. A failed reconnection is recorded against the conv
 suppresses further automatic attempts until a passive probe passes or the operator retries by
 hand; cooldown alone never restarts a session whose last restart failed.
 
+The prerequisite is on by default. `[restart_session] require_remote_control = false` turns it
+off for a host where Remote Control cannot run at all: it needs claude.ai subscription auth, so a
+session on Bedrock, Vertex, Foundry or an API key has no Remote Control to bring back after the
+relaunch, and the gate would refuse every restart for a risk that cannot occur there.
+
 ## Session health recycling
 
-Owner amendment (2026-12-05, relayed through the fw-lnx chief): recycle long-running sessions on
+Owner amendment (2026-12-05, relayed through the Linux laptop's chief): recycle long-running sessions on
 measured health, not only on an update or a lost connection, with the same safety this plan already
 demands. It extends this plan's one authority, `src/ai_cli/session_restart.py`, its heartbeat
 scheduler (D-7) and its guarded act path. It adds no supervisor, no poller and no second
@@ -211,7 +216,7 @@ below is agreed by the host chiefs and recorded in the Approval Log.
 | Fact | Where |
 |---|---|
 | The heartbeat starts `ai internal restart-auto <tmux session>` once per `auto_interval_seconds`, only when `[restart_session] auto` is true | `schedule_auto`, `restart_auto` |
-| `auto` defaults to `false` (`RESTART_SESSION_DEFAULTS`), and this plan now says so. fw-lnx has no `[restart_session]` section, so no evaluator runs there today | `src/ai_cli/config.py` |
+| `auto` defaults to `false` (`RESTART_SESSION_DEFAULTS`), and this plan now says so. The Linux laptop has no `[restart_session]` section, so no evaluator runs there today | `src/ai_cli/config.py` |
 | `trigger_verdicts` returns `update` and `unreachable`; the evaluator enters `restart()` only when one is `YES` | `trigger_verdicts` |
 | `-Y/--restart-check` already runs every gate read-only (`_check`) | `_check` |
 | Windows has no kill path; the injection route or a refusal applies | AC-2.13 |
@@ -256,7 +261,7 @@ reachability.
 - Resource triggers: RSS, swap and responsiveness each assert on their own.
 - Age asserts a proposal only together with sustained wasted CPU (the windowed CPU stays above
   the session's own settled baseline by `idle_margin_pct` for `idle_cpu_window_seconds`, with no
-  transcript growth). On fw-lnx all 15 panes are the same age, so an age
+  transcript growth). On the Linux laptop all 15 panes are the same age, so an age
   threshold on its own would propose every session in the same hour.
 - Sustained idle CPU is a qualifier, not a trigger by itself. The 2026-12-05 windowed snapshot
   found 7 of 15 panes under 2% CPU for 60 s while every one of them was healthy, so idle CPU alone
@@ -297,7 +302,7 @@ separate GO.
 ### Configuration, `[restart_session.health]`
 
 Read on every call, validated like the rest of the section. Starting values come from the
-2026-12-05 windowed snapshot of the fw-lnx panes (RSS 0.16 to 3.22 GiB, swap 0.15 to 0.30 GiB each)
+2026-12-05 windowed snapshot of the Linux laptop's panes (RSS 0.16 to 3.22 GiB, swap 0.15 to 0.30 GiB each)
 and are meant to be moved by what the observe phase records, not defended.
 
 | Key | Default | Meaning |
@@ -349,7 +354,7 @@ T-07b, not with the observe code.
    from recorded data, and the list of sessions the evaluator would have refused, with reasons, is
    reviewed.
 2. Canary. One idle, non-protected session per host, named by the host chief (ec2: the merge
-   coordinator's pick of an idle liaison session; fw-lnx: not yet named), added to
+   coordinator's pick of an idle liaison session; Linux laptop: not yet named), added to
    `canary_sessions` with `mode = "act"` on that host only. The chiefs record the agreement in the
    Approval Log first. Exit: one recycle that kept the same transcript, session id, address and
    pane, resumed with the checkpoint, and showed lower tree RSS and swap afterwards.
@@ -502,7 +507,10 @@ background work.
   started with. Claude Code writes that field only when it is non-zero: of 103 main-chain turn-end
   records in one session, 82 carried no field, 21 carried 1 or 2, and none carried 0. A missing
   turn-end record, not a missing field, is the unknown that refuses. A transcript is read from
-  its end in bounded chunks; they reach hundreds of megabytes.
+  its end in bounded chunks; they reach hundreds of megabytes. A row that does not parse is
+  skipped and counted (`skipped_rows` in the check report) unless its bytes name a background
+  launch or completion, which refuses. The scan ledger is saved up to that row either way, so a
+  later pass resumes after it instead of rescanning the transcript.
 
 **Pros:**
 
@@ -1011,7 +1019,7 @@ and mobile verdicts, and missing observations stay pending.
 
 <a id="d-12"></a>
 
-#### D-12: What decides a safe boundary for a health recycle — ✅ Resolved by the fw-lnx chief (Opus)
+#### D-12: What decides a safe boundary for a health recycle — ✅ Resolved by the Linux laptop's chief (Opus)
 
 **Context.** A health trigger fires on numbers, not on a moment the session chose. The owner also
 wants a session-initiated clean exit at a safe boundary. Something has to say that the session is
@@ -1061,14 +1069,14 @@ could get wrong.
 
 ##### Recommendation
 
-> **Decision:** ✅ Resolved by the fw-lnx chief (Opus), 2026-12-05T01:08Z — (a) The supervisor's outside recheck decides; the banner and the session's own request are trigger signals only
+> **Decision:** ✅ Resolved by the Linux laptop's chief (Opus), 2026-12-05T01:08Z — (a) The supervisor's outside recheck decides; the banner and the session's own request are trigger signals only
 <!-- decision-record: chosen-option=(a); ai-family=claude; ai-model=claude-opus-5-5; ai-effort=medium; ai-profile=interactive -->
 <!-- decision-lineage: decision-id=D-12; decision-topic=health-recycle-safe-boundary; governs=plan:ai-cli-nyz8-restart-idle-sessions-plan; normalized-proposition=the supervisor outside recheck is the only authority for a health recycle boundary, and a session or banner signal only triggers it; applicability=scope:restart-session; outcome-id=outside-recheck-only; relation=different-question; related-decision-id=D-3; supersedes=; approval-log-decision-id=; approval-actor=; approval-date=; approval-commit= -->
 
 (a) keeps the one authority the owner asked for and mitigates both Cons by design: a refusal costs
 only a later retry, and the same gates serve both entry points. Anything that acts, including a
 session-initiated exit, waits for the outside recheck and never acts on a banner or a
-self-report alone. Ruled by the fw-lnx chief session (an AI decider, not the operator); the
+self-report alone. Ruled by the Linux laptop's chief session (an AI decider, not the operator); the
 Sonnet-driven session that drafted D-12 escalated it as the tier floor requires.
 
 ---
@@ -1079,7 +1087,7 @@ Sonnet-driven session that drafted D-12 escalated it as the tier floor requires.
    after a `--resume` relaunch under the title passed with `--name`? The rollout observes this
    on real sessions and records the answer in the research doc; no API exists to check it from
    the host.
-2. Resolved (fw-lnx chief, 2026-12-05T01:08Z): the `auto` default is reconciled in the doc, not
+2. Resolved (the Linux laptop's chief, 2026-12-05T01:08Z): the `auto` default is reconciled in the doc, not
    the code. `auto = false` in `RESTART_SESSION_DEFAULTS` is the safe default and matches
    observe-first; the Configuration table and Overview now say so. Health sampling has its own
    `mode` switch.
@@ -1169,7 +1177,8 @@ section in `src/ai_cli/config.py`, the pinned-restart child path in
   command uses the injection route there or refuses.
 - [ ] AC-2.14 If `remoteControlAtStartup` is missing, false or unreadable for the target, then the
   command shall refuse with `rc-activation` before either mechanism and leave every settings file
-  unchanged; fixture tests cover each case.
+  unchanged; fixture tests cover each case. Where `require_remote_control` is false, the gate
+  passes and the settings files still stay unchanged.
 - [ ] AC-2.15 When a restart is requested, the command shall prepare D-10's compatible child
   script and durable request before acting, fencing supervisor generation and old-child birth
   identity. The replacement shall resume the exact UUID in both launch branches, with no title
@@ -1379,7 +1388,7 @@ T-07a, this repo, observe only:
   and never raise into the heartbeat. A table-driven test covers every key's wrong type and range.
 - [ ] AC-7.9 Sessions in `never_sessions`, and any session without a registry record under an
   `ai c` supervisor, shall log `never-session` or `unsupported-client` and never propose.
-- [ ] AC-7.10 The observe phase shall be validated natively: on fw-lnx and on the ec2 host, the
+- [ ] AC-7.10 The observe phase shall be validated natively: on the Linux laptop and on the ec2 host, the
   installed package runs for 48 hours with `mode = "observe"`, `health.log` lines exist for every
   eligible session, no signal or injection occurred, and the report carries the before snapshot, the
   deployed version and the refusal-reason counts.
@@ -1448,7 +1457,7 @@ Audit backlog and the AC that covers each finding:
 | A failure only the mobile app shows goes undetected | Observer hook, unobserved surfaces named in every report, D-11 |
 | The relaunch resumes another conversation | Durable exact-UUID pin with no fallback and compatible-child preparation (D-10) |
 | Remote Control does not start on relaunch | Refuse unless `remoteControlAtStartup` is true (AC-2.14) |
-| A metric trigger recycles a healthy session or a whole host at once (all 15 fw-lnx panes are the same age) | Age needs idle CPU, hysteresis, per-host stagger and rate limits, the pressure gate, and observe-first (T-07) |
+| A metric trigger recycles a healthy session or a whole host at once (all 15 Linux laptop panes are the same age) | Age needs idle CPU, hysteresis, per-host stagger and rate limits, the pressure gate, and observe-first (T-07) |
 | A recycle relaunches into a host already under memory pressure | Pressure gate checked at proposal and again before the signal (AC-7.12) |
 | A health recycle does not help and repeats | `no-benefit` suppression (AC-7.14) |
 | A session or banner claims a safe boundary it does not have | Only the outside recheck decides (D-12 recommendation) |
@@ -1471,7 +1480,7 @@ Audit backlog and the AC that covers each finding:
 |------|----------|-------|
 | 2026-10-18 | D-11: option (a) for implementation and rollout | Ruled by the host's chief-of-staff session (an AI decider, not the operator): restart by hand now, and a cross-host observer follow-up is filed. The completion gate in D-11 still stands. Full reachability is not claimed, and plan sign-off and epic closure wait for evidence or for the operator's own approval of the re-scope. |
 | 2026-10-18 | D-3: install-generated allowlist of exact verified MCP server runtime shapes | Ruled by the host's chief-of-staff session (an AI decider, not the operator) after a live check refused every other session. A birth-time-only rule was rejected because it cannot show server identity. The transcript reader must stream the whole history instead of refusing over 8 MiB. D-11's completion gate still stands, and no live proof or rollout runs until every gate passes. |
-| 2026-12-05 | D-12: option (a), the supervisor's outside recheck is the only authority on a safe boundary | Ruled by the fw-lnx chief-of-staff session (an AI decider, not the operator) at 01:08Z. The pane banner and a session's own exit request only trigger the recheck. Anything that acts waits for it. |
-| 2026-12-05 | Open Question 2: the `auto` default is fixed in the doc, not the code | Ruled by the same session. `auto = false` stays the safe default; health sampling has its own `mode` switch, default `observe`. No recycle fires until the fw-lnx chief, the ec2 merge coordinator and the owning session agree a named canary from observe output, never a chief, the lander or a session holding a P0. |
+| 2026-12-05 | D-12: option (a), the supervisor's outside recheck is the only authority on a safe boundary | Ruled by the Linux laptop's chief-of-staff session (an AI decider, not the operator) at 01:08Z. The pane banner and a session's own exit request only trigger the recheck. Anything that acts waits for it. |
+| 2026-12-05 | Open Question 2: the `auto` default is fixed in the doc, not the code | Ruled by the same session. `auto = false` stays the safe default; health sampling has its own `mode` switch, default `observe`. No recycle fires until the Linux laptop's chief, the ec2 merge coordinator and the owning session agree a named canary from observe output, never a chief, the lander or a session holding a P0. |
 
 <!-- /doc:region name="approval_log" -->

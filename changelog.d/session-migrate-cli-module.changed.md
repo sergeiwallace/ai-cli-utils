@@ -1,0 +1,1 @@
+- The work behind `ai migrate-session` and `ai adopt-session` moved out of `main.py` into a module of its own, `ai_cli.session_migrate_cli`. Behaviour is unchanged.

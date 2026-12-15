@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -24,6 +25,7 @@ from test_cli import tmux_available  # noqa: F401
 
 from ai_cli import name_registry as reg
 from ai_cli import session_naming
+from ai_cli.codex_session import EVENT_COMPLETION_OPTIONS
 from ai_cli.transport import REMOTE_LAUNCH_REFUSED_EXIT
 
 HOST = "test-host"
@@ -110,15 +112,15 @@ def env(tmp_path, monkeypatch, tmux_available, interactive_terminal, register_re
     with ExitStack() as stack:
         for target, kwargs in (
             ("ai_cli.session.create_worktree", {"side_effect": stop_at_worktree}),
-            ("ai_cli.main._exec_handoff", {"side_effect": handoff}),
-            ("ai_cli.main._resume_suspended_panes", {}),
-            ("ai_cli.main._session_launch_state.reattach", {}),
+            ("ai_cli.session_launch.terminal._exec_handoff", {"side_effect": handoff}),
+            ("ai_cli.session_launch.claude_resume._resume_suspended_panes", {}),
+            ("ai_cli.session_launch_state.reattach", {}),
             ("ai_cli.session.cleanup_stale_sessions", {}),
             ("ai_cli.trust.ensure_workspace_trusted", {}),
-            ("ai_cli.main._ensure_dolt_server", {}),
-            ("ai_cli.main._ensure_wake_sidecar", {}),
-            ("ai_cli.main._launch_install_origin", {}),
-            ("ai_cli.main._sync_launch_client", {"return_value": None}),
+            ("ai_cli.session_cli.services._ensure_dolt_server", {}),
+            ("ai_cli.session_cli.services._ensure_wake_sidecar", {}),
+            ("ai_cli.session_cli.install._launch_install_origin", {}),
+            ("ai_cli.session_cli.install._sync_launch_client", {"return_value": None}),
             ("ai_cli.main._tunnel._ensure_nats_tunnel", {}),
             ("ai_cli.main._process_manager._start_stale_session_reaper_for_launch", {}),
         ):
@@ -215,6 +217,30 @@ def test_given_a_stopped_first_name_session_when_resumed_by_its_name_then_it_rel
     assert _new_rows(env, before) == {}
 
 
+def test_given_a_stopped_codex_session_when_resumed_by_title_then_it_relaunches_that_title(env, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}")
+    title = f"{STEM}-2"
+    env.worktree(title)
+
+    code, _out, err = run_cli(["ai", "cx", "--project-prefix", REPO, "-D", title, "-r"])
+
+    assert code == WORKTREE_STOP, err
+    assert env.created == [title]
+
+
+@pytest.mark.parametrize("flag", EVENT_COMPLETION_OPTIONS)
+def test_given_a_stopped_codex_session_when_resumed_with_event_completion_then_launch_is_refused(env, flag):
+    title = f"{STEM}-2"
+    env.worktree(title)
+
+    code, out, err = run_cli(["ai", "cx", "--project-prefix", REPO, "-D", title, "-r", flag, "-d"])
+
+    assert code == 1, out + err
+    assert "--event-completion requires --restart-session" in err
+    assert "engine args" not in out
+    assert env.created == []
+
+
 def test_given_a_stopped_legacy_session_when_the_remote_side_resumes_its_full_name_then_it_relaunches_it(env):
     env.worktree(f"{STEM}-review-1")
 
@@ -303,8 +329,8 @@ def _remote_launch(env, argv, allocator_reply):
         return allocator_reply
 
     with (
-        patch("ai_cli.main._resolve_remote_shell", return_value="bash"),
-        patch("ai_cli.main._update_remote_ai_cli", return_value=(True, "current")),
+        patch("ai_cli.session_launch.remote._resolve_remote_shell", return_value="bash"),
+        patch("ai_cli.session_launch.remote._update_remote_ai_cli", return_value=(True, "current")),
         patch("ai_cli.main.subprocess.run", side_effect=fake_ssh),
         patch("ai_cli.main._iterm2._emit_iterm2_profile_setup"),
         patch("ai_cli.main._transport.run_ssh_with_reconnect", side_effect=AssertionError("handed off")) as handoff,

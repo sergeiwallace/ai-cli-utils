@@ -8,10 +8,11 @@ import sys
 import time
 from unittest.mock import patch
 
+import posix_shell
 import pytest
 
 from ai_cli.config import get_xdg_config_home, read_relaunch_config
-from ai_cli.main import _handle_internal
+from ai_cli.internal_dispatch import handle_internal
 from ai_cli.session_script import get_engine_script
 
 _POSIX_SHELL_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="fake shell scripts are POSIX-only")
@@ -56,7 +57,7 @@ def _resolve(capsys, config=None):
         patch("ai_cli.config.load_config", return_value=config or _GENEROUS_PROBE_LIMIT),
         pytest.raises(SystemExit) as exited,
     ):
-        _handle_internal(["resolve-host-env"])
+        handle_internal(["resolve-host-env"])
     assert exited.value.code == 0
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -159,7 +160,7 @@ def test_given_stale_wrapper_host_when_each_agent_launches_then_host_is_refreshe
         + (
             "sys.exit(1)\n"
             if source == "failed-helper"
-            else "from ai_cli.main import _handle_internal\n_handle_internal(sys.argv[2:])\n"
+            else "from ai_cli.internal_dispatch import handle_internal\nhandle_internal(sys.argv[2:])\n"
         ),
         encoding="utf-8",
     )
@@ -188,7 +189,9 @@ def test_given_stale_wrapper_host_when_each_agent_launches_then_host_is_refreshe
         + f"printf second-host > {shlex.quote(str(host_file))}\ndone\n",
         encoding="utf-8",
     )
-    completed = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=120, check=False)
+    completed = subprocess.run(
+        [posix_shell.require_bash(), str(harness)], capture_output=True, text=True, timeout=120, check=False
+    )
     assert completed.returncode == 0, completed.stderr
     expected = ["first-host", "second-host"] if source in ("login-shell", "tmux") else ["stale-host"] * 2
     assert observed.read_text(encoding="utf-8").splitlines() == expected
@@ -364,9 +367,7 @@ def test_given_a_login_shell_that_leaves_a_background_child_when_the_probe_succe
     assert _wait_until(lambda: not _alive(child_pid), 5), "a child the login shell left behind outlived the probe"
 
 
-@pytest.mark.skipif(
-    sys.platform != "win32" or shutil.which("bash") is None, reason="the Windows probe with a real bash"
-)
+@pytest.mark.skipif(sys.platform != "win32" or posix_shell.bash() is None, reason="the Windows probe with a real bash")
 def test_given_a_windows_login_profile_that_leaves_a_process_holding_output_when_the_probe_times_out_then_it_returns_within_its_bound(
     tmp_path, monkeypatch, capsys
 ):
@@ -388,7 +389,7 @@ def test_given_a_windows_login_profile_that_leaves_a_process_holding_output_when
         encoding="utf-8",
     )
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("SHELL", shutil.which("bash"))
+    monkeypatch.setenv("SHELL", posix_shell.bash())
     monkeypatch.setenv("AI_HOST", "stale-host")
 
     def no_multiplexer(*_args, **_kwargs):

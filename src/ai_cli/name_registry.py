@@ -51,7 +51,7 @@ from . import config as _config
 from . import output as _out
 from . import retry as _retry
 from .atomic_file import replace_file
-from .git_repair import _GIT_TARGETING_VARS
+from .git_repair import _GIT_TARGETING_VARS, _git_env
 from .output import Tag
 
 POLICY_FILENAME = "session-names.toml"
@@ -101,6 +101,9 @@ _TOKEN_RE = re.compile(r"[a-z]+")
 _LABEL_TOKEN_RE = re.compile(r"[a-z0-9]*[a-z][a-z0-9]*")
 _REJECTED_PUSH = re.compile(r"\[rejected\]|non-fast-forward|fetch first|stale info|\(cannot lock ref", re.IGNORECASE)
 _MISSING_REMOTE_REF = re.compile(r"couldn't find remote ref", re.IGNORECASE)
+_LOCAL_REF_CONTENDED = re.compile(
+    rf"cannot lock ref '{re.escape(PRIVATE_REF)}'|fetching ref {re.escape(PRIVATE_REF)} failed", re.IGNORECASE
+)
 
 # Every key a published policy snapshot may carry, and the keys each table may carry.
 # A snapshot with anything else was written by a newer version, and guessing what an
@@ -197,6 +200,9 @@ LEGACY_STATUSES = {"excluded": "rejected", "needs-review": "unreviewed"}
 SCOPE_KINDS = ("repo", "host", "session")
 # A spare the cutover import holds for an old offline client; ordinary commands never release it.
 QUARANTINED = "cutover-quarantined"
+RETIRING = "retiring"
+RETIRED = "retired"
+RETIREMENT_SOURCES = (RETIRING, RETIRED)
 VERDICT_VALUES = ("approved", "rejected")
 
 
@@ -367,7 +373,10 @@ def row_problem(row: dict) -> str | None:
         return f"name {row['name']!r} differs from token {token!r}"
     if kind == "spare" and row["source"] != "spare":
         return "a spare row's source is spare"
-    if row["state"] not in ("active", "migration-incomplete"):
+    if row["state"] == QUARANTINED:
+        if kind != "spare":
+            return f"only a spare can be {QUARANTINED}"
+    elif row["state"] not in ("active", "migration-incomplete"):
         return f"state {row['state']!r} is not active or migration-incomplete"
     if (row["state"] == "migration-incomplete") != (row["recovery"] is not None):
         return "recovery is set exactly while the state is migration-incomplete"
@@ -377,6 +386,14 @@ def row_problem(row: dict) -> str | None:
         if isinstance(value, str) and _is_absolute(value):
             return f"{key} holds an absolute path; the registry never stores one"
     return None
+
+
+def quarantined_refusal(token: str) -> WriteRefusedError:
+    """The refusal every ordinary lifecycle command gives a cutover-quarantined spare (T36)."""
+    return WriteRefusedError(
+        f"{token} is {QUARANTINED}: the cutover holds it for an old offline client until it is reconciled; "
+        "nothing was written"
+    )
 
 
 def checked_row(row: dict) -> bytes:
@@ -502,7 +519,15 @@ class Snapshot:
         row = self.rows.get(token)
         if row is None:
             return None
-        return f"{row.get('title') or 'a spare'}@{row.get('machine')}"
+        holder = f"{row.get('title') or 'a spare'}@{row.get('machine')}"
+        source = row.get("source")
+        return f"{holder} ({source})" if source in RETIREMENT_SOURCES else holder
+
+    def retirement_for(self, title: str) -> str | None:
+        for row in self.rows.values():
+            if row.get("title") == title and row.get("source") in RETIREMENT_SOURCES:
+                return row["source"]
+        return None
 
     def rows_of(self, machine: str, kind: str | None = None) -> list[dict]:
         here = session_naming.machine_identity(machine)
@@ -567,8 +592,19 @@ class Registry:
         self.attempts = attempts
         self.last_claimants: dict[str, str] = {}
 
+    def inspect(self) -> Snapshot:
+        """Read the last local snapshot without fetching or creating a store."""
+        return self.snapshot(fetch=False)
+
+    def preview(self) -> Snapshot:
+        """Read the last local snapshot for a dry run that must write nothing."""
+        return self.inspect()
+
     def snapshot(self, *, fetch: bool = True) -> Snapshot:
         raise NotImplementedError
+
+    def prior_hold_source(self, token: str, hold: dict, tip: str | None) -> str | None:
+        return None
 
     def transact(self, build: Build, *, exempt: bool = False) -> Change | None:
         """Run ``build`` against the current tip and publish its change, retrying on a lost race.
@@ -724,6 +760,12 @@ class GitRegistry(FleetRegistry):
             if _MISSING_REMOTE_REF.search(stderr):
                 self._git("update-ref", "-d", PRIVATE_REF, check=False)
                 return None
+            if _LOCAL_REF_CONTENDED.search(stderr):
+                raise RegistryUnreachableError(
+                    f"could not fetch {self.ref} from {self.remote}: another fetch in this checkout was updating "
+                    f"{PRIVATE_REF} at the same time ({stderr.strip()})",
+                    transient=True,
+                )
             raise fetch_failure(f"could not fetch {self.ref} from {self.remote}", stderr)
         return self._last_fetched()
 
@@ -758,6 +800,21 @@ class GitRegistry(FleetRegistry):
         tip = self._fetch() if fetch else self._last_fetched()
         files, blobs = self._read(tip)
         return parse_tree(files, blobs, tip, fetched=fetch)
+
+    def prior_hold_source(self, token: str, hold: dict, tip: str | None) -> str | None:
+        path = row_path(token)
+        claim = ("kind", "title", "reserved_at", "activated_at")
+        commits = self._git("log", "--first-parent", "--format=%H", str(tip), "--", path).stdout.splitlines()
+        for commit in commits:
+            result = self._git("show", f"{commit.decode()}:{path}", check=False)
+            if result.returncode:
+                break
+            row = json.loads(result.stdout)
+            if any(row.get(field) != hold.get(field) for field in claim):
+                break
+            if row["source"] not in RETIREMENT_SOURCES:
+                return row["source"]
+        return None
 
     def _identity(self) -> dict[str, str]:
         configured = self._git("config", "--get", "user.email", check=False).stdout.strip()
@@ -1225,7 +1282,11 @@ def _spare_writes(
         held for (held, kind, value), row in (snapshot.verdicts or {}).items()
         if kind == "host" and here.matches(value) and row.get("verdict") == "rejected"
     )  # fmt: skip
-    usable_spares = [row for row in snapshot.rows_of(slot.machine, "spare") if row["token"] not in resolved_reserved]
+    usable_spares = [
+        row
+        for row in snapshot.rows_of(slot.machine, "spare")
+        if row["token"] not in resolved_reserved and row.get("state") != QUARANTINED
+    ]
     shortfall = int(policy.get("offline_spares", 3)) - len(usable_spares)
     writes: dict[str, bytes | None] = {}
     added: list[str] = []
@@ -1342,6 +1403,8 @@ def check_hand_chosen(
     policy = snapshot.policy
     holder = snapshot.holder(name)
     if holder:
+        if snapshot.rows[name].get("state") == QUARANTINED:
+            return "held", str(quarantined_refusal(name))
         if _is_own_spare(snapshot, name, slot, read_spool() if spool is None else spool):
             return "spare", f"{name} is this machine's spare"
         if not _held_by_session(snapshot, name, slot, session):
@@ -1353,7 +1416,8 @@ def check_hand_chosen(
         return "alias", f"reserved name rule refused {name!r}: it is a repo or host alias; choose another name"
     if _TOKEN_RE.fullmatch(name):
         held = held_tokens(snapshot)
-        if int(policy.get("confusable", {}).get("max_edit_distance", 1)):
+        kept = name in policy.get("confusable", {}).get("keep_names", [])
+        if not kept and int(policy.get("confusable", {}).get("max_edit_distance", 1)):
             near = sorted(token for token in held if session_naming.one_edit_apart(name, token))
             if near:
                 return "confusable", f"{name} is one edit from the held name {near[0]} ({snapshot.holder(near[0])})"
@@ -1382,6 +1446,7 @@ def _held_by_session(snapshot: Snapshot, name: str, slot: Slot, session: str | N
         session is not None
         and row is not None
         and row["kind"] == "session"
+        and row.get("source") not in RETIREMENT_SOURCES
         and row.get("title") == session
         and session_naming.machine_identity(slot.machine).holds(row)
     )
@@ -1545,11 +1610,14 @@ def add_name(
     reason: str | None,
     words_for: Callable[[dict], frozenset[str]] | None = None,
     allow_word: bool = False,
+    owner_approved: bool = False,
 ) -> bool:
     """Add ``name`` to the database without reserving it; False when it was already there.
 
     A dictionary word is refused unless ``allow_word``, which also adds it to the
-    published ``keep_names`` in the same commit (:func:`keep_as_name`).
+    published ``keep_names`` in the same commit (:func:`keep_as_name`). ``owner_approved``
+    adds it to ``keep_names`` whether or not it is a word, so a hand-chosen launch also
+    takes it when it is one edit from a held name.
     """
     words_for = words_for or common_words
 
@@ -1559,7 +1627,10 @@ def add_name(
         if out_of_limits:
             raise HandChosenRefusedError("limits", out_of_limits)
         writes: dict[str, bytes | None] = {}
-        if is_common_word(name, policy, words_for(policy)):
+        if owner_approved:
+            if name not in policy.get("confusable", {}).get("keep_names", []):
+                snapshot, writes = keep_as_name(snapshot, name)
+        elif is_common_word(name, policy, words_for(policy)):
             if not allow_word:
                 raise HandChosenRefusedError("word", word_reason(name))
             snapshot, writes = keep_as_name(snapshot, name)
@@ -1713,6 +1784,13 @@ def last_known_snapshot(registry: Registry) -> Snapshot:
     return snapshot
 
 
+def cached_retirement(registry: Registry, title: str) -> str | None:
+    from .name_sqlite import SqliteRegistry
+
+    snapshot = registry.inspect() if isinstance(registry, SqliteRegistry) else registry.snapshot(fetch=False)
+    return snapshot.retirement_for(title)
+
+
 def known_names(registry: Registry | None) -> frozenset[str]:
     """The parser's name set, read without the network: the last known list and held names.
 
@@ -1847,6 +1925,7 @@ def take_spare(
                 row
                 for row in snapshot.rows_of(slot.machine, "spare")
                 if row["token"] not in spool
+                and row.get("state") != QUARANTINED
                 and row["token"] not in resolved_reserved
                 and (approved is None or row["token"] in approved)
                 and not rejecting_scope(snapshot, row["token"], slot)
@@ -1892,6 +1971,13 @@ def publish_spool(registry: Registry, machine: str) -> list[str]:
             row = snapshot.rows.get(token)
             if row == activation:
                 return None
+            if snapshot.generation is not None:
+                try:
+                    require_known_policy(snapshot.generation.get("policy") or {}, snapshot.policy_schemas)
+                except PolicyUnknownError as exc:
+                    raise WriteRefusedError(f"cannot publish the offline activation of {token}: {exc}") from exc
+            if row is not None and row.get("state") == QUARANTINED:
+                raise quarantined_refusal(token)
             if row is None or row["kind"] != "spare" or not here.holds(row):
                 raise WriteRefusedError(
                     f"the spool activates {token}, but the registry's row for it is no longer this machine's spare"
@@ -2124,7 +2210,11 @@ class Absence:
 
 def _registered_worktree_paths(repo: Path) -> set[str] | None:
     result = subprocess.run(
-        ["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+        check=False,
     )
     if result.returncode != 0:
         return None
@@ -2185,6 +2275,43 @@ def _renaming(snapshot: Snapshot, row: dict) -> bool:
     )
 
 
+def retirement_hold(snapshot: Snapshot, title: str) -> tuple[str, dict]:
+    rows = [(token, row) for token, row in snapshot.rows.items() if row.get("title") == title]
+    if len(rows) != 1:
+        raise WriteRefusedError(f"{title} must have exactly one session-name registry record")
+    token, row = rows[0]
+    if row.get("state") != "active" or _renaming(snapshot, row):
+        raise WriteRefusedError(f"{title} has an incomplete migration; finish it before retiring the identity")
+    return token, row
+
+
+def mark_identity_retirement(registry: Registry, token: str, seen: dict, source: str) -> dict:
+    """Record intent before local cleanup so an interrupted retirement still blocks launch and release."""
+    title = seen["title"]
+    updated = {**seen, "source": source}
+
+    def build(tip: Snapshot) -> Change | None:
+        current_token, current = retirement_hold(tip, title)
+        if current_token != token or (current != seen and current != updated):
+            raise WriteRefusedError(f"the name hold for {title} changed")
+        if current == updated:
+            return None
+        return Change(
+            {row_path(token): checked_row(updated)},
+            f"session-names: mark {title} {source}",
+        )
+
+    registry.transact(build)
+    return updated
+
+
+def restore_identity_hold(registry: Registry, snapshot: Snapshot, token: str, hold: dict) -> None:
+    if hold.get("source") not in RETIREMENT_SOURCES:
+        raise WriteRefusedError(f"{hold['title']} is not retired")
+    source = registry.prior_hold_source(token, hold, snapshot.tip) or "custom"
+    mark_identity_retirement(registry, token, hold, source)
+
+
 def _over_limits(name: str, policy: dict) -> bool:
     low, high = name_list.limits(policy)
     return not low <= len(name) <= high
@@ -2228,6 +2355,9 @@ def reconcile(
         if not here.holds(row) or row["kind"] == "spare":
             continue
         if title is not None and row.get("title") != title:
+            continue
+        if row.get("source") in RETIREMENT_SOURCES:
+            report.held[token] = row["source"]
             continue
         if row.get("state") == "migration-incomplete":
             report.held[token] = "migration-incomplete: run the same `ai migrate-session` command again"
@@ -2273,6 +2403,7 @@ def reconcile(
                     row is not None
                     and tip.blobs.get(token) == blob
                     and here.holds(row)
+                    and row.get("source") not in RETIREMENT_SOURCES
                     and row.get("state") != "migration-incomplete"
                     and not _renaming(tip, row)
                 ):
@@ -2334,6 +2465,8 @@ def _release_spare(registry: Registry, name: str, machine: str) -> None:
 
         def build(tip: Snapshot) -> Change:
             current = tip.rows.get(name)
+            if current is not None and current.get("state") == QUARANTINED:
+                raise quarantined_refusal(name)
             if (
                 current is None
                 or current.get("kind") != "spare"
@@ -2354,6 +2487,10 @@ def release_name(
     row = snapshot.rows.get(name)
     if row is None:
         raise WriteRefusedError(f"no session holds {name}")
+    if row.get("state") == QUARANTINED:
+        raise quarantined_refusal(name)
+    if row.get("source") in RETIREMENT_SOURCES:
+        raise WriteRefusedError(f"{name} is {row['source']} and stays reserved")
     if not session_naming.machine_identity(machine).holds(row):
         raise WriteRefusedError(
             f"{name} is held by {snapshot.holder(name)}; only {row.get('machine')} can test its worktree and transcript"
@@ -2391,6 +2528,8 @@ def reassign_name(registry: Registry, name: str, to: str, reason: str, *, known_
 
     def build(tip: Snapshot) -> Change:
         row = tip.rows.get(name)
+        if row is not None and row.get("state") == QUARANTINED:
+            raise quarantined_refusal(name)
         if row is None or tip.blobs.get(name) != blob or row.get("machine") != owner:
             raise WriteRefusedError(f"the row for {name} changed since it was read; nothing was reassigned")
         return Change(
@@ -2531,6 +2670,8 @@ def reserve_for_migration(
         return lambda snapshot: build(snapshot, locked)
 
     def build(snapshot: Snapshot, locked: bool) -> Change:
+        if retirement := snapshot.retirement_for(old_title):
+            raise WriteRefusedError(f"{old_title} is {retirement} and its name stays reserved")
         if name is None:
             request, warnings = pick_request(
                 registry,

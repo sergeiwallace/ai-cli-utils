@@ -52,7 +52,8 @@ from .process_probe import ProcessIdentity, StartTimeMatch, normalize_proc_start
 
 TAIL_LIMIT = 8 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
-LEDGER_SCHEMA = 1
+LEDGER_SCHEMA = 3
+BACKGROUND_MARKERS = (b"backgroundTaskId", b"async_launched", b"task-notification")
 _LEDGER_TASK_STATES = frozenset({(0, 0), (0, 1), (1, 0), (1, 1)})
 POLL_SECONDS = 0.2
 RESTART_PIN_PROTOCOL = "restart-pin-v1"
@@ -294,6 +295,9 @@ def _background_events(row: dict) -> Iterator[tuple[str, bool]]:
     if isinstance(result, dict):
         if result.get("backgroundTaskId"):
             yield str(result["backgroundTaskId"]), False
+        stopped = result.get("task_id")
+        if stopped and str(result.get("message", "")).startswith(f"Successfully stopped task: {stopped} "):
+            yield str(stopped), True
         if result.get("status") == "async_launched":
             if not result.get("agentId"):
                 raise Refusal("background-work", "agent launch has no identity")
@@ -304,15 +308,20 @@ def _background_events(row: dict) -> Iterator[tuple[str, bool]]:
         else row.get("message", {}).get("content", [])
     )
     text = content if isinstance(content, str) else json.dumps(content)
-    if "task-notification" in text and re.search(r"<status>(completed|failed|killed)</status>", text):
+    if "task-notification" in text and re.search(r"<status>(completed|failed|killed|stopped)</status>", text):
         for task_id in re.findall(r"<task-id>([^<]+)</task-id>", text):
             yield task_id, True
-    if row.get("type") == "task-notification" and row.get("status") in ("completed", "failed", "killed"):
+    for block in re.findall(r"<task-notification>(.*?)</task-notification>", text, re.S):
+        if "<event>[Monitor expired after " in block:
+            yield from ((task_id, True) for task_id in re.findall(r"<task-id>([^<]+)</task-id>", block))
+    if row.get("type") == "task-notification" and row.get("status") in ("completed", "failed", "killed", "stopped"):
         yield str(row.get("taskId", "")), True
 
 
 class _TranscriptTail(list[dict]):
     """Rows whose full history has already passed background verification."""
+
+    skipped: int = 0
 
 
 class _UnreadableTranscript(Refusal):
@@ -345,6 +354,7 @@ def _ledger_resume(path: Path, source, status: os.stat_result, since: float | No
             )
             or type(length) is not int
             or not 0 < length <= size
+            or type(state["skipped"]) is not int
             or not isinstance(state["tasks"], dict)
             or not all(tuple(value) in _LEDGER_TASK_STATES for value in state["tasks"].values())
             or not isinstance(state["tail"], list)
@@ -371,6 +381,7 @@ def _ledger_save(
     tail: deque[tuple[dict, int]],
     retention_days: int,
     since: float | None,
+    skipped: int,
 ) -> None:
     target = _ledger_path(path)
     state = {
@@ -388,6 +399,7 @@ def _ledger_save(
             for task_id, launched, completed in tasks.execute("SELECT id, launched, completed FROM tasks")
         },
         "tail": [[row, length] for row, length in tail],
+        "skipped": skipped,
     }
     with contextlib.suppress(OSError, ValueError, TypeError):
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -449,6 +461,7 @@ def transcript_tail(
     seen = False
     resumed: dict | None = None
     last_line: bytes | None = None
+    skipped = 0
     try:
         # An on-disk ledger bounds memory even when the history contains many tasks,
         # including notifications recorded before their corresponding launch rows.
@@ -468,10 +481,12 @@ def transcript_tail(
                         )
                         tail.extend((row, length) for row, length in resumed["tail"])
                         tail_size = sum(length for _, length in tail)
+                        skipped = resumed["skipped"]
                         seen = True
                     source.seek(start)
                     remaining = before.st_size - start
                     pending = b""
+                    offset = start
                     while remaining:
                         chunk = source.read(min(CHUNK_SIZE, remaining))
                         if not chunk:
@@ -484,16 +499,27 @@ def transcript_tail(
                         for line in lines:
                             if len(line) > TAIL_LIMIT:
                                 raise ValueError("record exceeds evidence buffer")
+                            try:
+                                row = json.loads(line) if line.strip() else None
+                                if row is not None and (
+                                    not isinstance(row, dict)
+                                    or not isinstance(row.get("message", {}), dict)
+                                    or not isinstance(row.get("compactMetadata", {}), dict)
+                                ):
+                                    raise ValueError("invalid transcript evidence shape")
+                            except ValueError:
+                                if any(marker in line for marker in BACKGROUND_MARKERS):
+                                    if incremental and last_line is not None and seen:
+                                        _ledger_save(
+                                            path, before, offset, last_line, tasks, tail, retention_days, since, skipped
+                                        )
+                                    raise
+                                row = None
+                                skipped += 1
+                            offset += len(line) + 1
                             last_line = line
-                            if not line.strip():
+                            if row is None:
                                 continue
-                            row = json.loads(line)
-                            if (
-                                not isinstance(row, dict)
-                                or not isinstance(row.get("message", {}), dict)
-                                or not isinstance(row.get("compactMetadata", {}), dict)
-                            ):
-                                raise ValueError("invalid transcript evidence shape")
                             seen = True
                             # Sidechains cannot establish a main turn boundary, but
                             # their task launches still count as background evidence.
@@ -521,7 +547,15 @@ def transcript_tail(
                         and after.st_size >= before.st_size
                     ):
                         _ledger_save(
-                            path, before, before.st_size - len(pending), last_line, tasks, tail, retention_days, since
+                            path,
+                            before,
+                            before.st_size - len(pending),
+                            last_line,
+                            tasks,
+                            tail,
+                            retention_days,
+                            since,
+                            skipped,
                         )
                     if (
                         pending
@@ -531,7 +565,9 @@ def transcript_tail(
                         raise ValueError("incomplete or changing transcript")
                 if tasks.execute("SELECT 1 FROM tasks WHERE launched = 1 AND completed = 0 LIMIT 1").fetchone():
                     raise _UnfinishedBackgroundLaunch("background-work", "unfinished background launch")
-        return _TranscriptTail(row for row, _ in tail)
+        result = _TranscriptTail(row for row, _ in tail)
+        result.skipped = skipped
+        return result
     except (OSError, ValueError, sqlite3.Error) as exc:
         raise _UnreadableTranscript("background-work", "transcript evidence unreadable") from exc
 
@@ -750,7 +786,9 @@ def _settings(cwd: Path) -> list[dict]:
     return settings
 
 
-def activation_gate(cwd: Path) -> None:
+def activation_gate(cwd: Path, settings: dict) -> None:
+    if not settings["require_remote_control"]:
+        return
     enabled = None
     try:
         for settings in _settings(cwd):
@@ -1223,19 +1261,47 @@ def _strip_retired_metadata(match: re.Match[str]) -> str:
     return match[0]
 
 
+_RE_META_LINE = re.compile(r"""(?m)^(    printf '%s' )(.+)( > "\$_ai_state_dir/session-meta-\$tmux_session\.json")$""")
+_RE_TMUX_CLEANUP = re.compile(r"(?ms)^    # BEGIN TMUX CLEANUP\n(.*?)^    # END TMUX CLEANUP\n")
+_RE_INDENT_TWO = re.compile(r"(?m)^  ")
+_RE_CLAUDE_MODE_SETTINGS = re.compile(r"^ *claude_mode_settings(?:_flag)?=.*\n", re.MULTILINE)
+_RE_BRACKETED_BLOCKS = re.compile(
+    r"(?ms)^    # BEGIN (PINNED RESTART|RUN STATE|BACKGROUND ATTACH|HOST REFRESH|PLUGIN REFRESH|MIGRATION FINISH|CODEX DISPLAY|CODEX THREAD|TRANSCRIPT RESTORE|PROJECT ENV|LAUNCH LOG|EMIT STAMP|TMUX BINARY|SESSION SCOPE)[^\n]*\n.*?^    # END \1\n"
+)
+_RE_PROMOTION_STEP = re.compile(
+    r"(?m)^(              && |          )_supervisor_run_promotion_step (python3 -c |sleep 0\.01$)"
+)
+_RE_AI_LOGGED = re.compile(r"_ai_logged (?=cd -- |:$|direnv export bash\))", re.M)
+_RE_RUN_CODEX = re.compile(r"(?m)^( *)_run_codex\n")
+_RE_ENGINE_G = re.compile(r"(?m)^    engine=g$")
+_RE_AGY_THREAD = re.compile(r"(?ms)^    # BEGIN AGY THREAD[^\n]*\n.*?^    # END AGY THREAD\n")
+_RE_RUN_AGY_INTERACTIVE = re.compile(r'(?m)^          _run_agy --prompt-interactive "\$resume_msg"\n')
+_RE_RUN_AGY = re.compile(r"(?m)^          _run_agy\n")
+_RE_BG_ATTACH = re.compile(
+    r'(?m)^( *)if \[\[ -n "\$bg_target" \]\]; then\n *run_agent claude attach "\$bg_target"\n *elif '
+)
+_RE_TEMPLATE_STAMP = re.compile(r"(?m)^    _template_(?:version|commit)=.*$")
+_RE_EMIT_STAMP = re.compile(r"(?m)^        _ai_emit_stamp=\$\(TZ=America/New_York date .*$")
+_RE_EMIT_STAMP_COMMENT = re.compile(r"(?m)^        # The renderer's default datetime leads the plain line too\.$")
+_RE_PROBE_GUARD = re.compile(r"(?m)^( *)if ! \$_ai_probe; then\n((?:\1  .*\n)+?)\1fi\n")
+_RE_LAUNCH_DIAGNOSTICS = re.compile(r"(?ms)^    # BEGIN LAUNCH DIAGNOSTICS\n.*?^    # END LAUNCH DIAGNOSTICS\n")
+_RE_RESTART_TRANSCRIPT = re.compile(r"(?ms)^    # BEGIN RESTART TRANSCRIPT\n.*?^    # END RESTART TRANSCRIPT\n")
+_RE_SHELL_RETURN_INTERRUPT_EXIT = re.compile(
+    r"(?ms)^    # BEGIN SHELL RETURN interrupt-exit\n.*?^    # END SHELL RETURN\n"
+)
+_RE_SHELL_RETURN_AGENT_WAIT = re.compile(r"(?ms)^    # BEGIN SHELL RETURN agent-wait\n.*?^    # END SHELL RETURN\n")
+_RE_SHELL_RETURN_ANY = re.compile(r"(?ms)^    # BEGIN SHELL RETURN[^\n]*\n.*?^    # END SHELL RETURN\n")
+
+
 def _normalize_program(text: str) -> str:
-    text = re.sub(
-        r"""(?m)^(    printf '%s' )(.+)( > "\$_ai_state_dir/session-meta-\$tmux_session\.json")$""",
-        _strip_retired_metadata,
-        text,
-    )
+    text = _RE_META_LINE.sub(_strip_retired_metadata, text)
     # Teardown moved into EXIT cleanup so abnormal returns fence tmux too.
     # Compare its body at the original location, rather than ignoring it:
     # changing the ownership fence must still make a program uncertifiable.
-    cleanup = re.search(r"(?ms)^    # BEGIN TMUX CLEANUP\n(.*?)^    # END TMUX CLEANUP\n", text)
+    cleanup = _RE_TMUX_CLEANUP.search(text)
     if cleanup:
         text = text[: cleanup.start()] + text[cleanup.end() :]
-        body = re.sub(r"(?m)^  ", "", cleanup[1])
+        body = _RE_INDENT_TWO.sub("", cleanup[1])
         # The supervisor loop's end, in each form a supported program has had.
         ending = next(
             (
@@ -1254,21 +1320,13 @@ def _normalize_program(text: str) -> str:
             "      done\n" + body + ending.removeprefix("      done\n"),
             1,
         )
-    text = re.sub(
-        r"(?ms)^    # BEGIN (PINNED RESTART|RUN STATE|BACKGROUND ATTACH|HOST REFRESH|PLUGIN REFRESH|MIGRATION FINISH|CODEX DISPLAY|CODEX THREAD|TRANSCRIPT RESTORE|PROJECT ENV|LAUNCH LOG|EMIT STAMP|TMUX BINARY|SESSION SCOPE)[^\n]*\n.*?^    # END \1\n",
-        "",
-        text,
-    )
-    text = re.sub(
-        r"(?m)^(              && |          )_supervisor_run_promotion_step (python3 -c |sleep 0\.01$)",
-        r"\1\2",
-        text,
-    )
+    text = _RE_BRACKETED_BLOCKS.sub("", text)
+    text = _RE_PROMOTION_STEP.sub(r"\1\2", text)
+    text = _RE_AI_LOGGED.sub("", text)
     # Codex launches through the bracketed _run_codex function, which resolves the
     # exact native thread. Its call site stands for the pre-feature newest-thread
     # branch, so a program launched before the feature is still certified.
-    text = re.sub(
-        r"(?m)^( *)_run_codex\n",
+    text = _RE_RUN_CODEX.sub(
         r"\1if $first_run; then run_agent codex\n\1else run_agent codex resume --last\n\1fi\n",
         text,
     )
@@ -1276,19 +1334,17 @@ def _normalize_program(text: str) -> str:
     # map its definition, call sites, and session-type tag back to the legacy g-engine
     # form so running Claude Code / Pi / Codex supervisors remain certifiable across the
     # client switch while edits inside _run_agy on an active g supervisor are still caught.
-    if not re.search(r"(?m)^    engine=g$", text):
-        text = re.sub(r"(?ms)^    # BEGIN AGY THREAD[^\n]*\n.*?^    # END AGY THREAD\n", "", text)
+    if not _RE_ENGINE_G.search(text):
+        text = _RE_AGY_THREAD.sub("", text)
         sandbox_flag = "-s" if '"sandbox": true' in text else "--no-sandbox"
-        text = re.sub(
-            r'(?m)^          _run_agy --prompt-interactive "\$resume_msg"\n',
+        text = _RE_RUN_AGY_INTERACTIVE.sub(
             '          (sleep 4; tmux send-keys -t "$tmux_session" "$resume_msg" C-m) &\n'
             f'      if [[ -n "$uuid" ]]; then run_agent gemini -y {sandbox_flag} -r "$uuid"\n'
             f'      else run_agent gemini -y {sandbox_flag} -i "/resume load $ai_name"\n'
             "          fi\n",
             text,
         )
-        text = re.sub(
-            r"(?m)^          _run_agy\n",
+        text = _RE_RUN_AGY.sub(
             f'      if [[ -n "$uuid" ]]; then run_agent gemini -y {sandbox_flag} -r "$uuid"\n'
             f'      else run_agent gemini -y {sandbox_flag} -i "/resume load $ai_name"\n'
             "          fi\n",
@@ -1318,141 +1374,138 @@ def _normalize_program(text: str) -> str:
             )
     # The background-attach branch is the head of the launch if/elif chain, so it
     # cannot be bracketed; dropping it leaves the pre-feature chain.
-    text = re.sub(
-        r'(?m)^( *)if \[\[ -n "\$bg_target" \]\]; then\n *run_agent claude attach "\$bg_target"\n *elif ',
-        r"\1if ",
-        text,
-    )
-    text = re.sub(r"(?m)^    _template_(?:version|commit)=.*$", "", text)
+    text = _RE_BG_ATTACH.sub(r"\1if ", text)
+    text = _RE_TEMPLATE_STAMP.sub("", text)
     # The fallback stamp is data for `date` with no control flow; before the EMIT STAMP
     # insertion it was this fixed line, which certifies as the same program.
-    text = re.sub(r"(?m)^        _ai_emit_stamp=\$\(TZ=America/New_York date .*$", "", text)
+    text = _RE_EMIT_STAMP.sub("", text)
     # So was the comment above it, which named that fixed form; its successor is in the bracket.
-    text = re.sub(r"(?m)^        # The renderer's default datetime leads the plain line too\.$", "", text)
+    text = _RE_EMIT_STAMP_COMMENT.sub("", text)
     return "\n".join(line for line in text.splitlines() if line.strip())
+
+
+def _without_probe_guards(text: str) -> str:
+    text = text.replace("    _ai_probe=false\n", "", 1)
+    text = text.replace(" && ! $_ai_probe; then", "; then").replace("if ! $_ai_probe && [[", "if [[")
+    return _RE_PROBE_GUARD.sub(lambda found: _RE_INDENT_TWO.sub("", found.group(2)), text)
+
+
+def _without_claude_mode_settings(text: str) -> str:
+    text = _RE_CLAUDE_MODE_SETTINGS.sub("", text)
+    return text.replace(" $claude_mode_settings_flag $claude_mode_settings", "")
+
+
+def _apply_previous_hygiene(text: str) -> str:
+    return (
+        text.replace(
+            f"{shlex.quote(sys.executable)} -c 'from ai_cli.transport import flush_terminal_input; flush_terminal_input()' 2>/dev/null || true",
+            "python3 -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null || true",
+        )
+        .replace(
+            "    _is_iterm2_terminal() {\n"
+            '      [[ -n "${WT_SESSION:-}" ]] && return 1\n'
+            '      if [[ "${TERM_PROGRAM:-}" == "iTerm.app" ]]; then\n'
+            "        return 0\n"
+            "      fi\n"
+            '      if [[ -n "${TERM_PROGRAM:-}" && "$TERM_PROGRAM" != "tmux" && "$TERM_PROGRAM" != "screen" ]]; then\n'
+            "        return 1\n"
+            "      fi\n"
+            '      [[ "${LC_TERMINAL:-}" == "iTerm2" ]]\n'
+            "    }\n\n",
+            "",
+        )
+        .replace(
+            "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\" || true\n      else\n        printf '%b' \"$1\" || true",
+            "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\"\n      else\n        printf '%b' \"$1\"",
+        )
+        .replace(
+            'if [[ "$(uname -s 2>/dev/null)" == Darwin ]] && [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
+            'if [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
+        )
+        .replace(
+            "_is_iterm2_terminal || return 0",
+            '[[ "$LC_TERMINAL" != "iTerm2" && "$TERM_PROGRAM" != "iTerm.app" ]] && return 0',
+        )
+    )
 
 
 def _compatible(source: str, expected: str) -> bool:
     # Full program comparison, excluding package stamps. New restart insertions
     # are bracketed so the one supported pre-feature program can be certified too.
-    seen: dict[str, str] = {}
+    normalized_source = _normalize_program(source)
+    if normalized_source == _normalize_program(expected):
+        return True
 
-    def normalized(text: str) -> str:
-        if text not in seen:
-            seen[text] = _normalize_program(text)
-        return seen[text]
+    from .session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, rendered_terminal_reset
 
-    normalized_source = normalized(source)
-    tried: set[str] = set()
-
-    def matches(expected: str) -> bool:
-        if expected in tried:
-            return False
-        tried.add(expected)
-        if normalized_source == normalized(expected):
-            return True
-        # Rebuild the trusted program before startup diagnostics moved the elapsed-time checks.
-        previous_diagnostics = re.sub(
-            r"(?ms)^    # BEGIN LAUNCH DIAGNOSTICS\n.*?^    # END LAUNCH DIAGNOSTICS\n", "", expected
+    candidate = expected
+    # Rebuild the trusted program before startup diagnostics moved the elapsed-time checks.
+    if (
+        "# BEGIN LAUNCH DIAGNOSTICS" in candidate and "# BEGIN LAUNCH DIAGNOSTICS" not in normalized_source
+    ) or "$(date +%s) - start_ts < 3" in normalized_source:
+        candidate = _RE_LAUNCH_DIAGNOSTICS.sub("", candidate)
+        candidate = (
+            candidate.replace("agent_elapsed < 3", "$(date +%s) - start_ts < 3")
+            .replace("agent_elapsed >= _healthy_agent_seconds", "$(date +%s) - start_ts >= _healthy_agent_seconds")
+            .replace("${agent_elapsed:-$(( $(date +%s) - start_ts ))}", "$(( $(date +%s) - start_ts ))")
         )
-        if previous_diagnostics != expected:
-            previous_diagnostics = (
-                previous_diagnostics.replace("agent_elapsed < 3", "$(date +%s) - start_ts < 3")
-                .replace("agent_elapsed >= _healthy_agent_seconds", "$(date +%s) - start_ts >= _healthy_agent_seconds")
-                .replace("${agent_elapsed:-$(( $(date +%s) - start_ts ))}", "$(( $(date +%s) - start_ts ))")
-            )
-            if matches(previous_diagnostics):
-                return True
-        # The terminal restore is printf data with no control flow, so a program that
-        # sends the retired bytes is the same program. Rebuilt in our trusted template.
-        from .session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, rendered_terminal_reset
-
-        previous_reset = expected.replace(rendered_terminal_reset(), _PREVIOUS_TERMINAL_RESET)
-        if previous_reset != expected and matches(previous_reset):
-            return True
-        previous_hygiene = (
-            expected.replace(
-                f"{shlex.quote(sys.executable)} -c 'from ai_cli.transport import flush_terminal_input; flush_terminal_input()' 2>/dev/null || true",
-                "python3 -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null || true",
-            )
-            .replace(
-                "    _is_iterm2_terminal() {\n"
-                '      [[ -n "${WT_SESSION:-}" ]] && return 1\n'
-                '      if [[ "${TERM_PROGRAM:-}" == "iTerm.app" ]]; then\n'
-                "        return 0\n"
-                "      fi\n"
-                '      if [[ -n "${TERM_PROGRAM:-}" && "$TERM_PROGRAM" != "tmux" && "$TERM_PROGRAM" != "screen" ]]; then\n'
-                "        return 1\n"
-                "      fi\n"
-                '      [[ "${LC_TERMINAL:-}" == "iTerm2" ]]\n'
-                "    }\n\n",
-                "",
-            )
-            .replace(
-                "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\" || true\n      else\n        printf '%b' \"$1\" || true",
-                "        printf '\\033Ptmux;\\033%b\\033\\\\' \"$1\"\n      else\n        printf '%b' \"$1\"",
-            )
-            .replace(
-                'if [[ "$(uname -s 2>/dev/null)" == Darwin ]] && [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
-                'if [[ $(tmux list-clients -t "$tmux_session" 2>/dev/null | wc -l) -gt 0 ]]; then',
-            )
-            .replace(
-                "_is_iterm2_terminal || return 0",
-                '[[ "$LC_TERMINAL" != "iTerm2" && "$TERM_PROGRAM" != "iTerm.app" ]] && return 0',
-            )
-        )
-        if previous_hygiene != expected and matches(previous_hygiene):
-            return True
-        # A Windows program launched before its agent ran in the foreground backgrounded it
-        # as on POSIX and took the double-press path for every Ctrl+C. Rebuilt in our trusted
-        # template, never ignored in the running source.
-        previous_windows_agent = expected.replace(WINDOWS_AGENT_RUN, POSIX_AGENT_RUN).replace(WINDOWS_CHILD_INT, "")
-        if previous_windows_agent != expected and matches(previous_windows_agent):
-            return True
-        previous_session_id = expected.replace("${matched_file##*[/\\\\]}", "${matched_file##*/}")
-        if previous_session_id != expected and matches(previous_session_id):
-            return True
-        # Reconstruct the previous resolver in our trusted template. Replacing this
-        # block in the running source would hide changes to its transcript safeguards.
-        previous_resolver = re.sub(
-            r"(?ms)^    # BEGIN RESTART TRANSCRIPT\n.*?^    # END RESTART TRANSCRIPT\n",
+    # The terminal restore is printf data with no control flow, so a program that
+    # sends the retired bytes is the same program. Rebuilt in our trusted template.
+    current_reset = rendered_terminal_reset()
+    if current_reset in candidate and _PREVIOUS_TERMINAL_RESET in normalized_source:
+        candidate = candidate.replace(current_reset, _PREVIOUS_TERMINAL_RESET)
+    if ("_is_iterm2_terminal() {" in candidate and "_is_iterm2_terminal() {" not in normalized_source) or (
+        "termios.TCIFLUSH" in normalized_source and "flush_terminal_input" in candidate
+    ):
+        candidate = _apply_previous_hygiene(candidate)
+    # A Windows program launched before its agent ran in the foreground backgrounded it
+    # as on POSIX and took the double-press path for every Ctrl+C. Rebuilt in our trusted
+    # template, never ignored in the running source.
+    if WINDOWS_AGENT_RUN in candidate and "active_agent_pid=$!" in normalized_source:
+        candidate = candidate.replace(WINDOWS_AGENT_RUN, POSIX_AGENT_RUN).replace(WINDOWS_CHILD_INT, "")
+    if "${matched_file##*[/\\\\]}" in candidate and "${matched_file##*[/\\\\]}" not in normalized_source:
+        candidate = candidate.replace("${matched_file##*[/\\\\]}", "${matched_file##*/}")
+    if "claude_mode_settings_flag=" in candidate and "claude_mode_settings_flag=" not in normalized_source:
+        candidate = _without_claude_mode_settings(candidate)
+    if "    _ai_probe=false\n" in candidate and "_ai_probe=false" not in normalized_source:
+        candidate = _without_probe_guards(candidate)
+    # Reconstruct the previous resolver in our trusted template. Replacing this
+    # block in the running source would hide changes to its transcript safeguards.
+    if "# BEGIN RESTART TRANSCRIPT" in candidate and "# BEGIN RESTART TRANSCRIPT" not in normalized_source:
+        candidate = _RE_RESTART_TRANSCRIPT.sub(
             '        matched_file=$(ai internal resolve-continue-target "$PWD" "$ai_name")\n        resolve_status=$?\n',
-            expected,
+            candidate,
         )
-        if previous_resolver != expected and matches(previous_resolver):
-            return True
-        # The same for the clean-exit branch: rebuild its previous form in our template.
-        previous_interrupt_exit = re.sub(
-            r"(?ms)^    # BEGIN SHELL RETURN interrupt-exit\n.*?^    # END SHELL RETURN\n",
-            lambda _: _PREVIOUS_INTERRUPT_EXIT,
-            expected,
+    # The same for the clean-exit branch: rebuild its previous form in our template.
+    if (
+        "# BEGIN SHELL RETURN interrupt-exit" in candidate
+        and "if $agent_attempted && (( agent_exit_code == 130 || agent_exit_code == 0 )); then" in normalized_source
+    ):
+        candidate = _RE_SHELL_RETURN_INTERRUPT_EXIT.sub(lambda _: _PREVIOUS_INTERRUPT_EXIT, candidate)
+    # Like the earlier wrapper below, the retired block is added to our trusted
+    # template, never ignored in the running source.
+    if (
+        _RETIRED_QUOTA_WATCH_START not in candidate
+        and _RETIRED_QUOTA_WATCH_ANCHOR in candidate
+        and "ai quota watch start --auto 2>/dev/null || true" in normalized_source
+    ):
+        candidate = candidate.replace(
+            _RETIRED_QUOTA_WATCH_ANCHOR, _RETIRED_QUOTA_WATCH_ANCHOR + _RETIRED_QUOTA_WATCH_START, 1
         )
-        if previous_interrupt_exit != expected and matches(previous_interrupt_exit):
-            return True
-        # Like the earlier wrapper below, the retired block is added to our trusted
-        # template, never ignored in the running source.
-        if _RETIRED_QUOTA_WATCH_START not in expected and _RETIRED_QUOTA_WATCH_ANCHOR in expected:
-            expected = expected.replace(
-                _RETIRED_QUOTA_WATCH_ANCHOR, _RETIRED_QUOTA_WATCH_ANCHOR + _RETIRED_QUOTA_WATCH_START, 1
-            )
-            if normalized_source == normalized(expected):
-                return True
-        # Also recognize the exact earlier wrapper. Transform only our trusted
-        # expected template: ignoring these regions in a running source would let
-        # arbitrary edits to its shell handoff or signal handling pass inspection.
-        earlier = re.sub(
-            r"(?ms)^    # BEGIN SHELL RETURN agent-wait\n.*?^    # END SHELL RETURN\n",
+    # Also recognize the exact earlier wrapper. Transform only our trusted
+    # expected template: ignoring these regions in a running source would let
+    # arbitrary edits to its shell handoff or signal handling pass inspection.
+    if "# BEGIN SHELL RETURN" in candidate and "# BEGIN SHELL RETURN" not in normalized_source:
+        candidate = _RE_SHELL_RETURN_AGENT_WAIT.sub(
             '      wait "$active_agent_pid"\n      agent_exit_code=$?\n',
-            expected,
+            candidate,
         )
-        earlier = re.sub(r"(?ms)^    # BEGIN SHELL RETURN[^\n]*\n.*?^    # END SHELL RETURN\n", "", earlier)
-        earlier = earlier.replace(
+        candidate = _RE_SHELL_RETURN_ANY.sub("", candidate)
+        candidate = candidate.replace(
             "if (( _child_status == 77 || _child_status == 79 || _child_status == 130 )); then",
             "if (( _child_status == 77 || _child_status == 79 )); then",
         )
-        return normalized_source == normalized(earlier)
-
-    return matches(expected)
+    return candidate != expected and normalized_source == _normalize_program(candidate)
 
 
 def _tmux_pane_environment(session: str) -> dict[str, str]:
@@ -1507,7 +1560,7 @@ def _restart_pin_gate(supervisor: int, cwd: Path, session: str) -> None:
 
 
 def managed_gate(record: dict, settings: dict, *, prepared: Managed | None = None) -> Managed:
-    from .main import _engine_script_from_meta
+    from .session_launch.engine_command import _engine_script_from_meta
 
     try:
         session, pane = _pane(record)
@@ -1620,7 +1673,7 @@ def assess(
     cwd = Path(record.get("cwd", "")).resolve()
     if not record.get("cwd") or not cwd.is_dir():
         raise Refusal("not-managed", "working directory unavailable")
-    activation_gate(cwd)
+    activation_gate(cwd, settings)
     rows = record_tail(record)
     idle_gate(record, rows, settings)
     descendants_gate(record["pid"], cwd, record.get("name"))
@@ -1640,7 +1693,7 @@ def _digest(script: Path) -> str:
 
 
 def prepare_request(record: dict, managed: Managed, settings: dict) -> dict:
-    from .main import _engine_script_from_meta, _write_launch_script_if_changed
+    from .session_launch.engine_command import _engine_script_from_meta, _write_launch_script_if_changed
 
     _, _, path = state_paths(managed.session)
     if path.exists():
@@ -1848,7 +1901,7 @@ def _launch_path(session: str, request: dict) -> Path:
 
 
 def child_pin(session: str, title: str) -> tuple[int, str]:
-    """Internal child protocol: 3 ordinary launch, 0 exact transcript, 1 fenced.
+    """Internal child protocol: 3 ordinary launch, 0 exact transcript, 4 exact transcript (event-completion), 1 fenced.
 
     A request is not consumed. A per-request exclusive launch receipt prohibits
     relaunching even the pinned conversation twice after a failed resume.
@@ -1891,8 +1944,7 @@ def child_pin(session: str, title: str) -> tuple[int, str]:
             )
             output.flush()
             os.fsync(output.fileno())
-        suffix = "\nevent-completion" if request.get("event_completion") else ""
-        return 0, request["transcript"] + suffix
+        return (4 if request.get("event_completion") else 0), request["transcript"]
     except (Refusal, OSError, KeyError, TypeError, ValueError, psutil.Error):
         return 1, ""
 
@@ -2177,20 +2229,51 @@ def observe_health(session: str, record: dict, settings: dict, health: dict, com
         "host": host,
     }
     _atomic_json(state_path, state)
+    _append_health_log(entry)
+    return entry
+
+
+HEALTH_LOG_MAX_BYTES = 10 * 1024 * 1024
+HEALTH_LOG_BACKUP_COUNT = 5
+
+
+def _rotate_health_log(log_path: Path, incoming_bytes: int, *, max_bytes: int, backups: int) -> None:
+    if max_bytes <= 0 or not log_path.is_file():
+        return
+    current_size = log_path.stat().st_size
+    if current_size <= 0 or current_size + incoming_bytes <= max_bytes:
+        return
+    if backups <= 0:
+        log_path.unlink(missing_ok=True)
+        return
+    for idx in range(backups - 1, 0, -1):
+        older = log_path.with_name(f"{log_path.name}.{idx}")
+        if older.exists():
+            older.replace(log_path.with_name(f"{log_path.name}.{idx + 1}"))
+    log_path.replace(log_path.with_name(f"{log_path.name}.1"))
+
+
+def _append_health_log(entry: dict) -> None:
+    """Append one JSONL entry to ``health.log``, rotating under a separate lock file."""
     root = config.get_xdg_state_home() / "restart-session"
     root.mkdir(parents=True, exist_ok=True)
-    with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
-        output.write(json.dumps(entry, sort_keys=True) + "\n")
-    return entry
+    line = json.dumps(entry, sort_keys=True) + "\n"
+    log_path = root / "health.log"
+    with portalocker.Lock(root / "health.log.lock", mode="a", timeout=5):
+        _rotate_health_log(
+            log_path,
+            len(line.encode("utf-8")),
+            max_bytes=HEALTH_LOG_MAX_BYTES,
+            backups=HEALTH_LOG_BACKUP_COUNT,
+        )
+        with log_path.open("a", encoding="utf-8") as output:
+            output.write(line)
 
 
 def _health_log(entry: dict) -> None:
     """Append one action line to ``health.log``; the log is evidence, never a reason to stop."""
-    root = config.get_xdg_state_home() / "restart-session"
     with contextlib.suppress(OSError, portalocker.LockException):
-        root.mkdir(parents=True, exist_ok=True)
-        with portalocker.Lock(root / "health.log", mode="a", encoding="utf-8", timeout=5) as output:
-            output.write(json.dumps(entry, sort_keys=True) + "\n")
+        _append_health_log(entry)
 
 
 def _pressure_gate(health: dict) -> Callable[[], None]:
@@ -2471,7 +2554,7 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
     for name, check in (
         ("live-supervisor-uptime", lambda: managed_gate(record, settings)),
         ("boot-recipe", lambda: boot_recipe_gate(record)),
-        ("rc-activation", lambda: activation_gate(cwd)),
+        ("rc-activation", lambda: activation_gate(cwd, settings)),
         ("idle-background-transcript", lambda: idle_gate(record, transcript_rows(), settings)),
         ("background-descendants", lambda: descendants_gate(record["pid"], cwd, record.get("name"))),
     ):
@@ -2508,7 +2591,12 @@ def _check(record: dict, settings: dict, commands: dict) -> dict:
         else "no-mechanism"
     )
     passed = all(value == "PASS" for value in gates.values())
-    return _report("ready" if passed else "refused", gates=gates, triggers=trigger_verdicts(record, commands))
+    return _report(
+        "ready" if passed else "refused",
+        gates=gates,
+        triggers=trigger_verdicts(record, commands),
+        skipped_rows=getattr(rows, "skipped", 0),
+    )
 
 
 def _fresh(record_path: Path, original: dict) -> dict:
@@ -2521,7 +2609,7 @@ def _fresh(record_path: Path, original: dict) -> dict:
 
 def exec_replacement(session: str, argv: list[str]) -> int:
     """A pinned child reports exec success through a close-on-exec connection."""
-    from .main import _exec_handoff
+    from .session_launch.terminal import _exec_handoff
 
     def connect(port: int) -> socket.socket:
         opened = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

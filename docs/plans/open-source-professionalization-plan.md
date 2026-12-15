@@ -1,6 +1,6 @@
 # ai-cli Open-Source Professionalization — Implementation Plan
 
-**Status:** DRAFT
+**Status:** IMPLEMENTED (Foundation batch shipped: CI, publish workflow, badges, CHANGELOG.md, CONTRIBUTING.md, SECURITY.md, dependabot, metadata, `py.typed`)
 
 **Created:** 2026-03-29
 
@@ -87,7 +87,7 @@ Just add CI workflows and badges. Skip community files, CHANGELOG, etc.
 **Later (follow-up task):**
 - Full README restructure (13-section PyOpenSci format)
 - Terminal GIF/asciinema recording
-- CONTRIBUTING.md + CODE_OF_CONDUCT.md
+- CONTRIBUTING.md (shipped; `CODE_OF_CONDUCT.md` was intentionally omitted for now and is not present in the repo)
 - Issue/PR templates
 - MkDocs docs site (when README exceeds ~500 lines)
 

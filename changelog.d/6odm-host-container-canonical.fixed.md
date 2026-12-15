@@ -1,0 +1,1 @@
+- `migrate-session` moves a host-prefixed agents container (`<host>--OLD-agents`) into the canonical `NEW-agents` container instead of recreating the legacy `<host>--NEW-agents` name, and reports two old containers that would land the same leaf at one path as a conflict.

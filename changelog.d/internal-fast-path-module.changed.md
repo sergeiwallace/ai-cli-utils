@@ -1,0 +1,1 @@
+- The `ai internal` fast path moved out of `main.py` into a module of its own, `ai_cli.internal_dispatch`. Every action behaves as before.

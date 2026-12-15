@@ -1,0 +1,6 @@
+grace_seconds = 60
+
+[deadline_seconds]
+linux = 5400
+macos = 2100
+windows = 1800

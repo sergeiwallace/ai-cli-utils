@@ -61,6 +61,7 @@ from myapp.engine import DROPPED, UNTESTED
 
 PROBE = "probe"
 LIMIT = 3
+RETIRED_TABLE = {"a": 1}
 
 if engine.READY:
     MODE = "ready"
@@ -396,6 +397,32 @@ def test_given_a_deleted_def_nothing_names_when_planned_then_it_maps_with_a_dele
     ]
 
 
+def test_given_a_deleted_binding_nothing_names_when_planned_then_it_maps_with_a_deleted_unreferenced_reason(
+    repo: Path,
+):
+    change_hub(repo, 'RETIRED_TABLE = {"a": 1}\n', "")
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["mode"] == "selected"
+    assert (data["selected"], data["unmapped"]) == ([], [])
+    assert [(item["path"], item["rules"], item["selects"]) for item in data["changed"]] == [
+        ("src/myapp/cli.py", ["deleted-unreferenced"], 0)
+    ]
+
+
+def test_given_a_deleted_binding_still_named_at_head_when_planned_then_it_fails_naming_it(repo: Path):
+    change_hub(repo, "LIMIT = 3\n", "")
+
+    code, data, result = plan(repo)
+
+    assert code == 1
+    assert data["mode"] == "failed"
+    assert [(item["path"], item["symbol"]) for item in data["unmapped"]] == [("src/myapp/cli.py", "LIMIT")]
+    assert "still names it" in data["unmapped"][0]["message"]
+
+
 def test_given_a_deleted_def_still_named_at_head_when_planned_then_it_fails_naming_the_symbol(repo: Path):
     change_hub(repo, "def retired():\n    return 6\n\n\n", "")
 
@@ -406,6 +433,22 @@ def test_given_a_deleted_def_still_named_at_head_when_planned_then_it_fails_nami
     assert [(item["path"], item["symbol"]) for item in data["unmapped"]] == [("src/myapp/cli.py", "retired")]
     assert "src/myapp/extra.py:1 still names it" in data["unmapped"][0]["message"]
     assert "retired" in result.stderr
+
+
+def test_given_a_def_moved_out_and_called_qualified_when_planned_then_it_maps_with_a_deleted_unreferenced_reason(
+    repo: Path,
+):
+    moved = HUB.replace("def obsolete():\n    return 5\n\n\n", "", 1)
+    moved = moved.replace("def orphan():\n    return 1\n", "def orphan():\n    return engine.obsolete()\n", 1)
+    commit(repo, {"src/myapp/cli.py": moved})
+
+    code, data, result = plan(repo)
+
+    assert code == 0, result.stderr
+    assert data["unmapped"] == []
+    assert list(selected(data)) == ["tests/test_uses_orphan.py"]
+    rules = {rule for item in data["changed"] if item["path"] == "src/myapp/cli.py" for rule in item["rules"]}
+    assert "deleted-unreferenced" in rules
 
 
 def test_given_an_untested_helper_whose_caller_is_untested_when_planned_then_tests_of_the_first_tested_ancestor_are_selected_with_the_chain(

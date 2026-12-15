@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import session_run_state as state
@@ -33,12 +34,20 @@ def _service_path(path: str, executable: str) -> str:
     return os.pathsep.join(entries)
 
 
-def render(*, platform: str, home: Path, path: str, executable: str) -> dict[Path, bytes]:
+def render(
+    *,
+    platform: str,
+    home: Path,
+    path: str,
+    executable: str,
+    after_units: Sequence[str] = (),
+) -> dict[Path, bytes]:
     """Render the installed entry point and the configuration/state environment."""
     if platform != "darwin" and not platform.startswith("linux"):
         raise ValueError("boot units support macOS and Linux only")
     if not Path(executable).is_absolute():
         raise ValueError("boot units require an absolute ai entry point")
+    validated_after = state.validate_boot_after_units(list(after_units))
     environment = {"PATH": _service_path(path, executable), "HOME": str(home)}
     for key in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
         value = os.environ.get(key, "")
@@ -60,8 +69,10 @@ def render(*, platform: str, home: Path, path: str, executable: str) -> dict[Pat
         }
     root = state.config.resolve_base_dir("XDG_CONFIG_HOME", home / ".config") / "systemd/user"
     env = " ".join(quote_systemd(f"{key}={value}") for key, value in environment.items())
+    after_line = f"After={' '.join(validated_after)}\n" if validated_after else ""
     service = (
         "[Unit]\nDescription=Relaunch recorded sessions after boot\n"
+        f"{after_line}"
         "[Service]\nType=oneshot\nTimeoutStartSec=infinity\n"
         # Keep the detached tmux server alive when the one-shot exits.
         "KillMode=process\n"
@@ -89,10 +100,18 @@ def manage(action: str, *, on_boot: bool | None = None, dry_run: bool = False, r
         raise ValueError("unknown boot-unit action")
     if sys.platform != "darwin" and not sys.platform.startswith("linux"):
         raise ValueError("boot units support macOS and Linux only")
-    desired = (state.settings()["on_boot"] if on_boot is None else on_boot) if action == "install" else False
+    relaunch_settings = state.settings()
+    desired = (relaunch_settings["on_boot"] if on_boot is None else on_boot) if action == "install" else False
+    after_units = relaunch_settings["boot_after_units"]
     executable = shutil.which("ai") or str(Path(sys.executable).with_name("ai"))
     executable = str(Path(executable).absolute())
-    files = render(platform=sys.platform, home=Path.home(), path=os.environ.get("PATH", ""), executable=executable)
+    files = render(
+        platform=sys.platform,
+        home=Path.home(),
+        path=os.environ.get("PATH", ""),
+        executable=executable,
+        after_units=after_units,
+    )
     target, content = next(iter(files.items()))
     previous = target.read_bytes() if target.exists() else None
     changed = previous != content

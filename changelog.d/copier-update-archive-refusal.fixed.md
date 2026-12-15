@@ -1,0 +1,1 @@
+- `ai copier-update` reports an archived repository as skipped when the archive lookup is unavailable and the host explicitly rejects publication because the repository is archived or read-only.

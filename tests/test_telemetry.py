@@ -4,49 +4,30 @@ import json
 import sqlite3
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from ai_cli.telemetry import _is_enabled, init_db, record_event, write_event
+from ai_cli.telemetry import _get_machine_id, _is_enabled, init_db, record_event, write_event
 
 
-class TestTelemetryDB:
-    def test_init_db_when_called_then_creates_events_table(self, tmp_path):
-        db_path = tmp_path / "test.db"
-        conn = init_db(db_path)
-        cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='events'")
-        assert cursor.fetchone() is not None
-        conn.close()
-
-    def test_init_db_when_called_then_uses_wal_mode(self, tmp_path):
-        db_path = tmp_path / "test.db"
-        conn = init_db(db_path)
-        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-        assert mode == "wal"
-        conn.close()
-
-    def test_write_event_when_valid_then_persists(self, tmp_path):
-        db_path = tmp_path / "test.db"
-        conn = init_db(db_path)
+def test_given_a_new_db_when_events_are_written_then_each_persists_with_its_fields_in_wal_mode(tmp_path):
+    conn = init_db(tmp_path / "test.db")
+    try:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         write_event(
             conn, "telemetry.action.click", {"button": "save"}, machine="test-host", session="c-session-1", ts=1000.0
         )
-
-        row = conn.execute("SELECT * FROM events").fetchone()
-        assert row is not None
-        assert row[1] == 1000.0  # ts
-        assert row[2] == "telemetry.action.click"  # subject
-        assert row[3] == "test-host"  # machine
-        assert row[4] == "c-session-1"  # session
-        assert json.loads(row[5]) == {"button": "save"}  # data
-        conn.close()
-
-    def test_write_event_when_multiple_then_all_stored(self, tmp_path):
-        db_path = tmp_path / "test.db"
-        conn = init_db(db_path)
-        for i in range(5):
+        for i in range(4):
             write_event(conn, f"telemetry.action.event{i}", {"i": i}, machine="host", ts=float(i))
-
-        count = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-        assert count == 5
+        rows = conn.execute("SELECT ts, subject, machine, session, data FROM events ORDER BY id").fetchall()
+    finally:
         conn.close()
+    assert len(rows) == 5
+    ts, subject, machine, session, data = rows[0]
+    assert (ts, subject, machine, session, json.loads(data)) == (
+        1000.0,
+        "telemetry.action.click",
+        "test-host",
+        "c-session-1",
+        {"button": "save"},
+    )
 
 
 class TestRecordEvent:
@@ -75,53 +56,33 @@ class TestRecordEvent:
         conn.close()
 
 
-class TestIsEnabled:
-    def test_is_enabled_when_config_true_then_true(self):
-        with patch("ai_cli.config.load_config", return_value={"telemetry": {"enabled": True}}):
-            assert _is_enabled() is True
-
-    def test_is_enabled_when_config_false_then_false(self):
-        with patch("ai_cli.config.load_config", return_value={"telemetry": {"enabled": False}}):
-            assert _is_enabled() is False
-
-    def test_is_enabled_when_no_config_then_defaults_true(self):
-        with patch("ai_cli.config.load_config", return_value={}):
-            assert _is_enabled() is True
-
-    def test_is_enabled_when_load_config_raises_then_defaults_true(self):
-        """Lines 44-45: exception path in _is_enabled."""
-        # _is_enabled imports load_config via relative import: from .main import load_config
-        # We need to patch it where it's looked up
-        with patch("ai_cli.config.load_config", side_effect=RuntimeError("broken")):
-            # Force re-evaluation by calling directly
-            result = _is_enabled()
-        assert result is True
+def test_given_telemetry_configs_when_checking_enabled_then_only_an_explicit_false_disables_it():
+    rows = [
+        ({"return_value": {"telemetry": {"enabled": True}}}, True),
+        ({"return_value": {"telemetry": {"enabled": False}}}, False),
+        ({"return_value": {}}, True),
+        ({"side_effect": RuntimeError("broken")}, True),
+    ]
+    got = []
+    for answer, _ in rows:
+        with patch("ai_cli.config.load_config", **answer):
+            got.append((answer, _is_enabled()))
+    assert got == rows
 
 
-class TestGetMachineId:
-    def test_get_machine_id_when_the_machine_is_identified_then_that_identity_is_used(self, monkeypatch):
-        """The hostname is the last resort, not the identity: see ai_cli.config."""
-        from ai_cli.telemetry import _get_machine_id
+def test_given_ai_host_set_or_nothing_identifying_the_machine_when_naming_it_then_never_the_hostname(
+    tmp_path, monkeypatch
+):
+    """The hostname is the last resort, not the identity: see ai_cli.config."""
+    import socket
 
-        monkeypatch.setenv("AI_HOST", "some-machine")
-
-        result = _get_machine_id()
-        assert result == "some-machine"
-        assert isinstance(result, str)
-
-    def test_get_machine_id_when_nothing_identifies_the_machine_then_it_is_unknown_not_the_hostname(
-        self, tmp_path, monkeypatch
-    ):
-        import socket
-
-        from ai_cli.telemetry import _get_machine_id
-
-        monkeypatch.delenv("AI_HOST", raising=False)
-        monkeypatch.setattr(socket, "gethostname", lambda: "ip-192-0-2-17")
-        no_marker = {"machine": {"marker_file": str(tmp_path / "no-such-marker")}}
-        monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: no_marker)
-
-        assert _get_machine_id() == "unknown"
+    monkeypatch.setattr(socket, "gethostname", lambda: "ip-192-0-2-17")
+    no_marker = {"machine": {"marker_file": str(tmp_path / "no-such-marker")}}
+    monkeypatch.setattr("ai_cli.config.load_config", lambda *_args, **_kwargs: no_marker)
+    monkeypatch.setenv("AI_HOST", "some-machine")
+    assert _get_machine_id() == "some-machine"
+    monkeypatch.delenv("AI_HOST")
+    assert _get_machine_id() == "unknown"
 
 
 class TestRecordEventExceptions:

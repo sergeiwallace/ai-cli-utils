@@ -12,16 +12,19 @@ from pathlib import Path
 
 import portalocker
 
-from . import agy_session, config, session_naming
+from . import agy_session, config, host_fence, session_naming
 from . import session_registry as registry
 
 LOGGER = logging.getLogger(__name__)
 WIND_DOWN_CAUSE = "maintenance_wind_down"
+_SYSTEMD_UNIT_RE = re.compile(r"[A-Za-z0-9:_@.\\-]+")
+_BOOT_BY_FAMILY_DEFAULTS = {"antigravity": False}
 DEFAULTS = {
     "on_boot": False,
     "causes": ["host_reboot", "terminal_quit_or_crash", "maintenance_wind_down"],
     "network_wait_seconds": 120,
     "network_probe": "api.anthropic.com:443",
+    "boot_after_units": [],
 }
 PUBLISH_DEFAULTS = {
     "repo": "",
@@ -32,12 +35,31 @@ PUBLISH_DEFAULTS = {
 }
 
 
-def settings() -> dict:
+def validate_boot_after_units(value: object) -> list[str]:
+    """Validate and deduplicate systemd unit names for boot-unit After= ordering."""
+    if not isinstance(value, list) or any(
+        not isinstance(unit, str) or not _SYSTEMD_UNIT_RE.fullmatch(unit) for unit in value
+    ):
+        raise ValueError(
+            "session_relaunch.boot_after_units must be a list of systemd unit names "
+            "(non-empty strings with no whitespace or control characters)"
+        )
+    return list(dict.fromkeys(value))
+
+
+def settings(*, read_only: bool = False) -> dict:
     """Read configuration on every operation; unsafe boot causes are refused."""
-    cfg = config.load_config()
+    cfg = config.load_config(read_only=read_only)
     result = DEFAULTS | cfg.get("session_relaunch", {})
     if not isinstance(result["causes"], list) or any(c not in DEFAULTS["causes"] for c in result["causes"]):
         raise ValueError(f"session_relaunch.causes permits only {', '.join(DEFAULTS['causes'])}")
+    result["boot_after_units"] = validate_boot_after_units(result["boot_after_units"])
+    by_family = result.get("on_boot_by_family", {})
+    if not isinstance(by_family, dict) or any(
+        family not in FAMILIES.values() or not isinstance(enabled, bool) for family, enabled in by_family.items()
+    ):
+        raise ValueError(f"session_relaunch.on_boot_by_family requires booleans for {', '.join(FAMILIES.values())}")
+    result["on_boot_by_family"] = _BOOT_BY_FAMILY_DEFAULTS | by_family
     result["publish"] = PUBLISH_DEFAULTS | result.get("publish", {})
     result["publish"]["host"] = result["publish"]["host"] or cfg.get("machine", {}).get("host_id", "")
     return result
@@ -177,6 +199,21 @@ def boot_veto(
         return "foreign or remote session"
     if tombstone_path(record["name"], host).exists():
         return "deny-boot safety file exists"
+    takeover = record.get("remote_takeover")
+    if takeover:
+        return f"home taken over by remote session {takeover.get('session')}"
+    intent = full_exit(record)
+    if intent:
+        if intent.get("version") != FULL_EXIT_PROTOCOL:
+            return "full exit protocol version is unsupported"
+        if intent["phase"] != "exited":
+            return "full exit has not completed"
+        if not intent["reboot_auto_launch"]:
+            return "full exit disables reboot auto-launch"
+        if not boot_id or boot_id == intent["boot_id"]:
+            return "full exit requires a different boot"
+        if intent.get("boot_reservation"):
+            return "full exit boot launch already reserved"
     if alive is True:
         return "tmux session already exists"
     if alive is None:
@@ -191,7 +228,9 @@ def boot_veto(
         return f"policy {policy} forbids boot relaunch"
     if settled not in cfg["causes"]:
         return f"cause {settled} is disabled by profile"
-    return not_running_at_reboot(record, boot_id=boot_id, booted=booted) or boot_recipe_refusal(record)
+    if not intent and (refusal := not_running_at_reboot(record, boot_id=boot_id, booted=booted)):
+        return refusal
+    return boot_recipe_refusal(record) or boot_family_veto(record, cfg)
 
 
 def default_relaunch(record: dict) -> None:
@@ -217,7 +256,46 @@ def stops_restart_after_exit(record: dict) -> bool:
     an exit. The ``never`` an automatic writer gives a probe keeps it out of boot relaunch and
     restore, and says nothing about an exit, so ``[session] auto_restart`` decides that.
     """
-    return record.get("relaunch") == "never" and record.get("relaunch_set_by") != "default"
+    return bool(full_exit(record)) or (record.get("relaunch") == "never" and record.get("relaunch_set_by") != "default")
+
+
+FULL_EXIT_PROTOCOL = 1
+FULL_EXIT_START_ENV = "AI_CLI_FULL_EXIT_START"
+
+
+def full_exit(record: dict) -> dict:
+    """Return the versioned maintenance intent for the current generation."""
+    intent = record.get("wind_down") or {}
+    return intent if "version" in intent and intent.get("generation") == record.get("generation") else {}
+
+
+def start_refusal(record: dict, authorization: str = "") -> str | None:
+    intent = full_exit(record)
+    if not intent:
+        return None
+    if intent.get("version") == FULL_EXIT_PROTOCOL and intent.get("phase") == "exited":
+        if authorization == "explicit":
+            return None
+        boot = registry.current_boot_id()
+        if (
+            authorization == record["generation"]
+            and boot
+            and boot != intent["boot_id"]
+            and boot == intent.get("boot_reservation")
+            and intent["reboot_auto_launch"]
+            and not record.get("remote_takeover")
+            and not tombstone_path(record["name"], record["owning_host"]).exists()
+            and record.get("relaunch", "auto") in ("auto", "always")
+            and (cfg := settings())["on_boot"]
+            and WIND_DOWN_CAUSE in cfg["causes"]
+            and not boot_recipe_refusal(record)
+        ):
+            return None
+    return "full exit blocks this launch"
+
+
+def start_env_flags(authorization: str) -> list[str]:
+    return ["-e", f"{FULL_EXIT_START_ENV}={authorization}"]
 
 
 def tombstone_path(name: str, host: str) -> Path:
@@ -234,6 +312,7 @@ def _find(doc: dict, name: str) -> dict:
 
 FAMILIES = {"c": "claude", "cx": "codex", "g": "antigravity", "p": "pi"}
 _ENGINE_PREFIX = re.compile(r"^(cx|c|g|p)(?:-r)?-")
+_REMOTE_LAUNCHED = re.compile(r"^(cx|c|g|p)-r-")
 
 
 def family_for(name: str, engine: str | None = None) -> str | None:
@@ -244,9 +323,55 @@ def family_for(name: str, engine: str | None = None) -> str | None:
     return FAMILIES[match.group(1)] if match else None
 
 
+def boot_family_veto(record: dict, cfg: dict) -> str | None:
+    """Why automatic startup is disabled for the record's client family."""
+    family = family_for(record.get("name", ""))
+    if family is not None and not cfg.get("on_boot_by_family", _BOOT_BY_FAMILY_DEFAULTS).get(family, True):
+        return f"session_relaunch.on_boot_by_family.{family} is off"
+    return None
+
+
 def canonical_name(name: str) -> str:
     """The session name every client shows: the tmux key without its engine/transport prefix."""
     return _ENGINE_PREFIX.sub("", name, count=1)
+
+
+def stopped_local_homes(ai_name: str) -> list[str]:
+    """This host's own registered sessions homed at ``ai_name`` that no tmux session runs.
+
+    Each is one this host's boot relaunch may still start in that home. A session another
+    machine launched here (``<engine>-r-``) and a probe are not counted.
+    """
+    doc = registry.load_registry()
+    here = session_naming.machine_identity(config.load_config().get("machine", {}).get("host_id") or doc["machine"])
+    home = ai_name.casefold()
+    return [
+        record["name"]
+        for record in doc["sessions"]
+        if record.get("kind") == "local"
+        and not record.get("probe")
+        and here.matches(record.get("owning_host"))
+        and not _REMOTE_LAUNCHED.match(record["name"])
+        and canonical_name(record["name"]).casefold() == home
+        and registry._local_session_alive(record["name"]) is not True
+    ]
+
+
+def record_remote_takeover(names: list[str], session: str) -> None:
+    """Record that ``session``, launched from another machine, took over the home of ``names``.
+
+    Boot relaunch skips a session with this record; its next start on this host clears it.
+    """
+    wanted = set(names)
+
+    def change(doc):
+        now = registry._now()
+        for record in doc["sessions"]:
+            if record.get("kind") == "local" and record.get("name") in wanted:
+                record["remote_takeover"] = {"session": session, "at": now}
+        return True
+
+    registry._mutate(change, timeout=2)
 
 
 def _live_claim(row: dict, pid: int, started_at: float) -> bool:
@@ -284,11 +409,25 @@ def _settled_cmdline(process, family: str | None) -> list[str]:
 
     A slot launcher (``python -m ai_cli.codex_session launch``) names its agent in its
     module name but has not exec'd the agent yet, so its own command line never counts.
+    Transient ``psutil.AccessDenied`` or ``SystemError`` reads while macOS ``sysctl``
+    ``KERN_PROCARGS2`` races an ``exec`` are retried within the settle deadline.
     """
+    import psutil
+
     want = _AGENT_PROGRAMS.get(family or "")
     deadline = time.monotonic() + _EXEC_SETTLE_SECONDS
+    last_cmdline: list[str] | None = None
     while True:
-        cmdline = process.cmdline()
+        try:
+            cmdline = process.cmdline()
+        except (psutil.AccessDenied, SystemError):
+            if time.monotonic() >= deadline:
+                if last_cmdline is not None:
+                    return last_cmdline
+                raise
+            time.sleep(0.05)
+            continue
+        last_cmdline = cmdline
         launched = want is None or (
             any(want in Path(arg).name for arg in cmdline) and not any(m in cmdline for m in _SLOT_LAUNCHERS)
         )
@@ -344,6 +483,9 @@ def record_agent(name: str, pid: int, generation: str | None = None, *, cmdline:
         if generation and row.get("generation") != generation:
             refusal.append(f"generation {generation} is not the current generation of {name}")
             return False
+        if full_exit(row):
+            refusal.append("full exit blocks agent replacement")
+            return False
         owner = next((o for o in doc["sessions"] if o is not row and _live_claim(o, pid, started_at)), None)
         if owner is not None:
             refusal.append(f"pid {pid} is already attested by live session {owner['name']}")
@@ -392,12 +534,16 @@ def register(name: str, *, recipe: dict, host: str, new_start: bool = False, pro
             # An ordinary launch that takes a probe's title makes the record canonical again.
             existing.update(relaunch="auto", relaunch_set_by="default")
         if new_start:
+            existing.pop("remote_takeover", None)
             existing["boot_recipe"] = recipe
             existing["cwd"] = recipe["cwd"]
             existing["relaunch_argv"] = recipe["argv"]
             existing.update(launcher_pid=os.getpid(), launched_at=registry._now())
         else:
             existing.setdefault("boot_recipe", recipe)
+            boot_argv = (existing.get("boot_recipe") or {}).get("argv")
+            if isinstance(boot_argv, list) and boot_argv and existing.get("relaunch_argv") != boot_argv:
+                existing["relaunch_argv"] = list(boot_argv)
         existing.setdefault("owning_host", host)
         family = family_for(name, recipe.get("engine"))
         if family:
@@ -406,6 +552,7 @@ def register(name: str, *, recipe: dict, host: str, new_start: bool = False, pro
         if probe:
             existing["probe"] = True
         default_relaunch(existing)
+        host_fence.settle(doc, name)
         result.update(existing)
         return True
 
@@ -434,7 +581,10 @@ def can_begin(name: str) -> None:
         if os.name != "nt" and not os.access(target, mode):
             raise OSError(f"registry generation storage unavailable: {target}")
     with portalocker.Lock(lock_path, mode="r+", timeout=2):
-        record = _find(registry.load_registry(), name)
+        doc = registry.load_registry()
+        record = _find(doc, name)
+        if refusal := host_fence.refusal(doc) or start_refusal(record):
+            raise ValueError(refusal)
         if not record.get("boot_recipe"):
             raise ValueError("session has no boot recipe; refusing an untracked start")
         if not valid_boot_recipe(record):
@@ -447,11 +597,14 @@ def begin(
     command: list[str] | None = None,
     recovery_recipe: dict | None = None,
     supervisor: dict | None = None,
+    authorization: str = "",
 ) -> str:
     """Acquire a fresh supervisor generation before starting any agent."""
     generation = str(uuid.uuid4())
 
     def change(doc):
+        if refusal := host_fence.refusal(doc, authorization):
+            raise ValueError(refusal)
         if recovery_recipe is not None:
             host = recovery_recipe["owning_host"]
             here = session_naming.machine_identity(host)
@@ -481,10 +634,19 @@ def begin(
                 record.update(boot_recipe=recovery_recipe, owning_host=host)
                 default_relaunch(record)
         record = _find(doc, name)
+        if refusal := start_refusal(record, authorization):
+            raise ValueError(refusal)
         if not record.get("boot_recipe"):
             raise ValueError("session has no boot recipe; refusing an untracked start")
         if command is not None:
             record["boot_recipe"]["command"] = command
+        if full_exit(record):
+            if authorization != "explicit":
+                record["boot_decision"]["replacement_generation"] = generation
+            record.pop("wind_down")
+            record.pop("agent_identity", None)
+            record.pop("exited_unroutable", None)
+            record.update(run_state="unknown", exit=None, supervisor_exit=None, ended_at=None)
         record.update(generation=generation, transition_seq=0)
         record.pop("supervisor_identity", None)
         if supervisor is not None:
@@ -514,6 +676,8 @@ def mark(
         record = _find(doc, name)
         if generation is not None and generation != record.get("generation"):
             raise ValueError("stale supervisor generation")
+        if full_exit(record):
+            return False
         teardown = exit_teardown(record)
         if teardown and teardown.get("generation") == record.get("generation"):
             raise ValueError("manual exit fenced this supervisor generation")
@@ -545,6 +709,8 @@ def mark(
             registry.record_exit(record["id"], cause=settled, evidence=details, at=now, _document=doc)
             record["supervisor_exit"] = dict(record["exit"])
             record["ended_at"] = now
+            if record.get("probe"):
+                doc["sessions"].remove(record)
         accepted.update(record)
         return True
 
@@ -582,6 +748,8 @@ def mark(
 
 def request_wind_down(record: dict) -> None:
     """Mark this run so its next clean exit is recorded as a maintenance wind-down."""
+    if full_exit(record):
+        raise ValueError("full exit already owns this generation")
     now = registry._now()
     record.update(
         wind_down={"cause": WIND_DOWN_CAUSE, "generation": record.get("generation"), "at": now}, changed_at=now
@@ -602,7 +770,7 @@ def reconcile_safety() -> None:
     def recover(doc):
         changed = False
         for record in doc["sessions"]:
-            if record.get("kind") != "local":
+            if record.get("kind") != "local" or full_exit(record):
                 continue
             path = tombstone_path(record["name"], record.get("owning_host", ""))
             if not path.exists():
@@ -640,6 +808,8 @@ def request_manual_exit(name: str, *, host: str, generation: str, targets: dict)
         ):
             raise ValueError("session host or generation mismatch")
         previous = exit_teardown(record)
+        if full_exit(record):
+            raise ValueError("full exit already owns this generation")
         if previous.get("generation") == generation:
             if any(targets.values()) and previous["targets"] != targets:
                 raise ValueError("cleanup identities differ from the committed exit")

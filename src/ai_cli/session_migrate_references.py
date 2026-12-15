@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import config as _config
 from . import session_migrate as m
+from . import vscode_interpreter_state as _vscode
 from .git_repair import _git_env
 from .session_migrate_hooks import _program
 
@@ -145,5 +146,15 @@ def sweep(result: m.MigrationResult, repo_root: Path) -> None:
         found = f"{len(hits)} reference(s) to {result.old} in tracked files of {repo_root}"
         notes.append(f"references scan: {found}" + (f", {allowed} more allowlisted" if allowed else ""))
         left += hits
+    moved_pairs: list[tuple[Path, Path]] = [
+        (result.old_worktree, result.new_worktree),
+        (result.old_worktree.parent / f"{result.old}-agents", result.new_worktree.parent / f"{result.new}-agents"),
+    ]
+    for move in result.moves:
+        if move.action == "move" and move.source and move.dest and ".worktrees" in move.source:
+            moved_pairs.append((Path(move.source), Path(move.dest)))
+    vscode_notes, vscode_left = _vscode.rewrite_moved_worktrees(moved_pairs)
+    notes += vscode_notes
+    left += vscode_left
     result.references_checked = True
     result.parts["references"] = f"left: {len(left)}" if left else "done now"

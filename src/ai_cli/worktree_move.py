@@ -19,12 +19,13 @@ moved before that can be cleaned by hand: ``python -m ai_cli.worktree_move <chec
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+import click
 
 from . import output as _out
 from .git_repair import _git_env
@@ -35,7 +36,15 @@ _BYTECODE_SUFFIXES = (".pyc", ".pyo")
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env=_git_env(), check=False)
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_git_env(),
+        check=False,
+    )
 
 
 def _locked(repo: Path, worktree: Path) -> bool:
@@ -112,6 +121,8 @@ def purge_moved_bytecode(checkout: Path) -> None:
 
 def move_worktree(repo: Path, source: Path, dest: Path) -> tuple[bool, str]:
     """Move worktree ``source`` to ``dest``. Returns ``(moved, git's stderr or our reason)``."""
+    if os.path.lexists(dest):
+        return False, f"destination {dest} already exists; refusing to move {source} into it"
     moved = _git(repo, "worktree", "move", str(source), str(dest))
     if moved.returncode == 0:
         purge_moved_bytecode(dest)
@@ -149,22 +160,21 @@ def _refusal(path: Path) -> str | None:
     return None
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="python -m ai_cli.worktree_move",
-        description="Remove the stale __pycache__ bytecode a worktree move carried into each checkout.",
-    )
-    parser.add_argument("checkouts", nargs="+", type=Path, metavar="checkout")
-    args = parser.parse_args(argv)
-    refusals = [why for why in map(_refusal, args.checkouts) if why]
+@click.command(
+    name="python -m ai_cli.worktree_move",
+    help="Remove the stale __pycache__ bytecode a worktree move carried into each checkout.",
+    context_settings={"help_option_names": ["-h", "--help"]},
+)
+@click.argument("checkouts", nargs=-1, required=True, type=click.Path(path_type=Path), metavar="CHECKOUT...")
+def main(checkouts: tuple[Path, ...]) -> None:
+    refusals = [why for why in map(_refusal, checkouts) if why]
     if refusals:
         for why in refusals:
             _out.emit(Tag.MIGRATE, "cleanup", f"refused: {why}; nothing was purged", err=True, level=Level.ERROR)
-        return 2
-    for checkout in args.checkouts:
+        raise SystemExit(2)
+    for checkout in checkouts:
         purge_moved_bytecode(checkout.resolve())
         _out.emit(Tag.MIGRATE, "cleanup", f"purged stale bytecode caches in {checkout.resolve()}")
-    return 0
 
 
 if __name__ == "__main__":

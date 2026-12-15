@@ -14,13 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
-from name_fleet import HOST, OTHER_HOST, REPO, STEM, build_fleet
+from name_fleet import FLOW_BACKEND, HOST, OTHER_HOST, REPO, STEM, build_fleet
 
 from ai_cli import name_registry as reg
 from ai_cli import session_locate
 from ai_cli.main import _cli_group
 
-pytestmark = pytest.mark.usefixtures("registry_backend")
+pytestmark = FLOW_BACKEND
 
 ADDED = [
     "list-names",
@@ -37,8 +37,11 @@ ADDED = [
     "probe-transcripts",
     "set-name-status",
     "set-name-verdict",
+    "freeze-names",
     "import-names",
     "seed-name-verdicts",
+    "set-name-writes",
+    "rollback-names",
     "list-migrations",
     "find-names",
 ]
@@ -55,14 +58,17 @@ VERBS = {
     "reassign",
     "probe",
     "set",
+    "freeze",
     "import",
     "seed",
+    "rollback",
     "find",
 }
 
 
 @pytest.fixture
-def fleet(tmp_path, monkeypatch):
+def fleet(tmp_path, monkeypatch, registry_backend):
+    """A fleet on each registry backend; a test that needs no registry runs once."""
     fleet = build_fleet(tmp_path, monkeypatch)
     monkeypatch.setattr("ai_cli.session._tmux_session_names", list)
     monkeypatch.setattr("ai_cli.session_naming.resolve_host_alias", lambda: "box")

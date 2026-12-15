@@ -18,7 +18,9 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -132,6 +134,7 @@ class DoltRegistry(reg.FleetRegistry):
                 input=input,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=budget,
                 cwd=str(cwd or self.path),
                 env=self.dolt_env(),
@@ -224,12 +227,15 @@ class DoltRegistry(reg.FleetRegistry):
             self._reset()
 
     @contextlib.contextmanager
-    def locked(self) -> Iterator[None]:
+    def locked(self, *, existing: bool = False) -> Iterator[None]:
         """The host file lock: one package process opens the database at a time."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not existing:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with portalocker.Lock(
-                str(self.path.parent / f"{self.path.name}.lock"), mode="a", timeout=self.timeout_s * self.attempts
+                str(self.path.parent / f"{self.path.name}.lock"),
+                mode="r+" if existing else "a",
+                timeout=self.timeout_s * self.attempts,
             ):
                 yield
         except portalocker.exceptions.LockException as exc:
@@ -306,6 +312,13 @@ class DoltRegistry(reg.FleetRegistry):
                 f"could not fetch {self.dolt_ref} from {self.remote}", result.stderr or result.stdout
             )
 
+    def inspect(self) -> reg.Snapshot:
+        """Read the cached commit without cloning, syncing, or taking the writer lock."""
+        if not self.has_clone():
+            return reg.Snapshot(tip=None, policy_schemas=self.policy_schemas)
+        tables, tip = self._read("main")
+        return tables.snapshot(tip, fetched=False, policy_schemas=self.policy_schemas)
+
     def snapshot(self, *, fetch: bool = True) -> reg.Snapshot:
         with self.locked():
             if not fetch and not self.has_clone():
@@ -319,6 +332,41 @@ class DoltRegistry(reg.FleetRegistry):
             # and it survives a remote re-added for a new URL, which drops the tracking ref.
             tables, tip = self._read("main")
             return tables.snapshot(tip, fetched=fetch, policy_schemas=self.policy_schemas)
+
+    def preview(self) -> reg.Snapshot:
+        """Read a scratch copy because Dolt opens even a SELECT with a writable journal."""
+        if not self.has_clone():
+            return reg.Snapshot(tip=None, fetched=False, policy_schemas=self.policy_schemas)
+        with tempfile.TemporaryDirectory(prefix="ai-cli-registry-preview-", ignore_cleanup_errors=True) as scratch:
+            copy = DoltRegistry(
+                self.repo,
+                remote=self.remote,
+                policy_file=self.policy_file,
+                timeout_s=self.timeout_s,
+                attempts=self.attempts,
+                path=Path(scratch) / self.path.name,
+            )
+            with self.locked(existing=True):
+                shutil.copytree(
+                    self.path / ".dolt",
+                    copy.path / ".dolt",
+                    ignore=shutil.ignore_patterns("git-remote-cache", "stats", "tmp", "temptf"),
+                )
+            tables, tip = copy._read("origin/main")
+        return tables.snapshot(tip, fetched=False, policy_schemas=self.policy_schemas)
+
+    def prior_hold_source(self, token: str, hold: dict, tip: str | None) -> str | None:
+        ref = literal(tip)
+        statement = schema.Statement(
+            f"select source from dolt_history_holds as of {ref} where token = ? "
+            f"and claimant = (select claimant from holds as of {ref} where token = ?) "
+            "and title = ? and activated_at = ? and source not in (?, ?) order by commit_date desc limit 1",
+            (token, token, hold["title"], hold["activated_at"], *reg.RETIREMENT_SOURCES),
+            "prior hold source",
+        )
+        with self.locked():
+            rows = self.sql_rows(f"{render(statement)};\n")[0]
+        return rows[0]["source"] if rows else None
 
     # -- writing
     def _reset(self) -> None:

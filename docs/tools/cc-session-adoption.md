@@ -65,6 +65,25 @@ compressed rollout, resume it in Codex and send a turn to materialize it.
 Quit Codex before adopting it. If adoption stops partway, repeat the original
 command.
 
+## Adopting a Pi session
+
+Exit Pi, then pass the session ID or exact title from any directory. For a
+record saved by a custom launcher, pass its JSONL path. If a title matches
+multiple workspaces, narrow the search with `-s/--source` or use the exact path.
+
+```sh
+ai adopt-session session-1 -e pi -r ~/projects/myproject -m ada -n
+ai adopt-session session-1 -e pi -r ~/projects/myproject -m ada -y
+cd ~/projects/myproject
+ai p ada -r
+```
+
+The adapter keeps the original JSONL and installs a copy for the worktree.
+Pi's history, compaction summaries, and extension data stored in that file
+follow the session. Beads issues assigned to the exact recorded Pi title
+are re-keyed to the qualified slot title. For an unnamed Pi record, there
+is no recorded title to use as the old Beads assignee.
+
 ## Adopting an Antigravity conversation
 
 Antigravity adoption is explicit and owner-approved. On the host that owns the
@@ -367,8 +386,13 @@ Rewriting `cwd` fields does *not* cover this: the binding lives inside
 `worktreeSession`, which is not a top-level cwd field, so step 2's rewrite never
 reached it. Reported as `worktree binding: N stale record(s) cleared`.
 
-Sessions that never entered a worktree carry no such record and are left
-byte-identical.
+Sessions that never entered a worktree carry no such record and are not
+rewritten at all.
+
+A session that does not need adopting but still carries a stale binding can have
+it cleared on its own with `ai audit-sessions -t <title> -b`, which moves nothing
+(see [`cc-session-audit.md`](cc-session-audit.md#worktree-bindings)). This
+behaviour was observed against Claude Code 2.1.223.
 
 ### 3. Merge the CC task namespace
 
@@ -465,12 +489,19 @@ Four rules, each of which is wrong in the other direction:
   `lsof`) leaves it **where it is** — not migrated, so it cannot block the new
   name, and not deleted, because nothing proved it dead.
 - **Never overwrite.** An existing target belongs to whoever already holds the
-  new name and may be its only copy, so it is reported and left alone. The one
-  exception is a poller marker, `pollers/<name>__<id>.notified`, when both copies
-  hold one integer epoch. The marker only records that the poller's fault was
-  announced, so the two copies agree, and the rename keeps the later timestamp
-  under the new name and removes the old one (`... merged (keeps the later
-  timestamp N)`). A marker holding anything else is reported and left alone.
+  new name and may be its only copy, so it is reported and left alone. Two
+  exceptions preserve both sides safely:
+  - A poller marker, `pollers/<name>__<id>.notified`, when both copies hold one
+    integer epoch. The marker only records that the poller's fault was
+    announced, so the two copies agree, and the rename keeps the later timestamp
+    under the new name and removes the old one (`... merged (keeps the later
+    timestamp N)`). A marker holding anything else is reported and left alone.
+  - An append-only resume series, `history/<name>.jsonl` or `logs/<name>.log`,
+    when both sides are regular files. Skipping on conflict strands the earlier
+    key's half of the series, so the earlier key's lines are concatenated before
+    the target's existing records atomically and the source file is removed
+    (`... concatenated (append-only series)`). Non-regular files or symlinks are
+    still reported and left alone.
 
 `--dry-run` reports every rename it would make and renames nothing, including the
 lock removals.
@@ -653,13 +684,13 @@ ai c myrepo-box-3                             # resume under the new name
 | `~/.claude/cc-sessions.json`, `gemini_sessions.json` | key OLD becomes NEW |
 | iTerm2 restore registry record | name and relaunch command point at NEW |
 | `launch-logs/<name>-<stamp>-<pid>.log` for OLD and each of its tmux names (`c-OLD`, `c-r-OLD`, ...) | renamed for NEW, so NEW's 20-per-name retention prunes them; a log under the slot number alone (`3-<stamp>`) names no session and stays |
-| The chief-of-staff registration `ai cos` wrote, when it names OLD (`<chief home>/state/chief-session.json`, and `registry.json`'s `chief_of_staff_session` and `chief_routes.native_agent_name`) | rewritten for NEW, tmux target included; `vp_sessions` is left to its hook. Kept and named, exiting 1, while its tmux target is live; a file that cannot be read refuses the migration |
+| The firstmate registration `ai c -F` wrote, when it names OLD (`<chief home>/state/chief-session.json`, and `registry.json`'s `firstmate_session` and `chief_routes.native_agent_name`) | rewritten for NEW, tmux target included; `vp_sessions` is left to its hook. Kept and named, exiting 1, while its tmux target is live; a file that cannot be read refuses the migration |
 | Agent worktrees `<repo>/.worktrees/OLD-agents/<leaf>` and branches `wt/OLD/<leaf>`, in the slot's repo and every repo under `[project] projects_dir` | each worktree moved to `.worktrees/NEW-agents/<leaf>` and the emptied container removed; each branch renamed to `wt/NEW/<leaf>`, checked out or parked, its tip anchored first; markers naming the old slot or a moved worktree rewritten under the new branch name. One a live Claude Code process works in is left with its branch (`held by pid N`); a destination that exists is skipped; a git refusal warns, the rest still move, and the command exits 1 |
-| Agent worktrees under a host-prefixed container `<repo>/.worktrees/<host>--OLD-agents/<leaf>` | moved to `<host>--NEW-agents/<leaf>` with their branches, as above, when checked out on `wt/OLD/<leaf>` or on an already renamed `wt/NEW/<leaf>` (so `--finish` repairs a directory left behind its branch); a worktree there on another session's branch is left alone, and the container is removed once empty |
+| Agent worktrees under a host-prefixed container `<repo>/.worktrees/<host>--OLD-agents/<leaf>` | moved to the canonical `NEW-agents/<leaf>` with their branches, as above, so a rename never writes the legacy host-prefixed name again, when checked out on `wt/OLD/<leaf>` or on an already renamed `wt/NEW/<leaf>` (so `--finish` repairs a directory left behind its branch); a worktree there on another session's branch is left alone, a leaf whose name a second container already moves to the same path is skipped as a conflict, and the container is removed once empty |
 | Agent project directories `~/.claude/projects/<slug of .worktrees/OLD-agents/...>` and `<slug of .worktrees/<host>--OLD-agents/...>`, the agent's worktree reaped or not | renamed to the slug of the same path under the NEW container (`agent project dir: <old> -> <new>`), each transcript's top-level cwd fields repointed. A directory whose transcript records a cwd outside an OLD agents container is another session's and stays; one whose worktree stays (held or skipped) stays with it; one past Claude Code's 200-character slug cap is not derivable and stays; an existing target is never merged into (`SKIPPED (target exists)`), and the command exits 1 |
 | An entry of `.worktrees/OLD-agents/` that `git worktree list` does not name and that holds no registered worktree (its registration pruned, so its `.git` file names a `.git/worktrees/<name>` that is gone, or never made) | archived by a rename, never a copy and delete, into `<state>/session-migration-archive/<UTC date>/OLD-to-NEW/agent-container/<entry>` (`agent container entry: <path> (archived: <archive path>)`), and recorded in an `archived` ledger row; when the state directory is on another filesystem than the container, into the same layout under `<repo>/.worktrees/session-migration-archive/`. While any process has its cwd in such an entry nothing is archived and the container is kept (`kept: pid N works in <entry>`), exiting 1; a rename that fails keeps the entry and names the error. A `git worktree list` that cannot be read archives nothing |
 | An emptied container `.worktrees/OLD-agents/` (its last worktree reaped before the migration, or its unregistered entries archived) | removed, with any empty subdirectory; one still holding a file stays and is named in the report (`agent container: <path> (kept: holds <entries>)`), and the command exits 1. `-n` names the same fate (`would be removed: empty` or `kept: ...`), counting the agent worktrees the run moves out as gone, and removes nothing |
-| A slot `.worktrees/OLD` in another repo under `[project] projects_dir` (a cross-repo worktree the session worked in) | retired with `ai retire-session`'s own checks and steps when it is clean and its commit is contained in, or landed on, its upstream or `origin/main`: tips anchored under `refs/preserved/retire-session/`, branches kept, checkout removed, ledger row written. Otherwise kept and named with the reason (`leftover slot: <path> (kept: <reason>)`), and the command exits 1. A slot with its own Claude Code project directory is a session home and is always kept |
+| A slot `.worktrees/OLD` in another repo under `[project] projects_dir` (a cross-repo worktree the session worked in) | retired with `ai retire-session`'s own checks and steps when it is clean and its commit is contained in, or landed on, its upstream or `origin/main`: tips anchored under `refs/preserved/retire-session/`, branches kept, checkout removed, ledger row written. Otherwise, such as when it holds unlanded work, it moves to `.worktrees/NEW` in that repo (`leftover slot: <path> -> <new path>`) with its venv, venv back-pointer and links rewritten. It is kept and named with the reason (`leftover slot: <path> (kept: <reason>)`), and the command exits 1, only when a process works in it, `.worktrees/NEW` already exists there or the move fails. A slot with its own Claude Code project directory is a session home and is always kept. A `.worktrees/OLD` folder that git does not register is removed when empty; one with content is never deleted, only named with its entry count (`leftover slot: <path> (kept: not a registered worktree and holds N entries; ...)`), and the command exits 1 |
 | `memory/<words>-OLD.md` and `memory/<words>-OLD-<N>.md` (`active-work-OLD.md`, `.resume-OLD-12.md`) in the main tree's and the slot's project directories | renamed to NEW, bodies byte-identical; a file whose name ends in a longer session's name (`active-work-kg-OLD.md` while `kg-OLD` exists as a task namespace or slot) is left alone; each `MEMORY.md` beside them has those file names and their `[[stem]]` links rewritten and nothing else, and is replaced only if no other session changed it meanwhile |
 | `ai-watcher-lock-<engine>-OLD` | removed when the pid it names is not running; kept when that pid runs or the file names none. Never carried to NEW |
 | `.worktrees/.OLD.lock` (the launcher's slot lock) | removed when a non-blocking exclusive lock on it succeeds, kept while a process holds it <!-- gitignored-path-ok: names the file the command removes, not evidence --> |
@@ -677,8 +708,8 @@ it is free.
 
 | Class | Location | Key | Owner | Disposition |
 |---|---|---|---|---|
-| Chief-of-staff registration | `$XDG_STATE_HOME/coordinator/chief-of-staff/<machine key>/state/chief-session.json`, and `registry.json`'s chief fields beside it | `native_agent_name`, `session` (`<name>@<host>`), `tmux_target` | ai-cli-utils (`ai cos`) | **migrate** (core). Left while its tmux target is live |
-| Chief registry VP row | the same `registry.json`, `vp_sessions[]` | `vp_id` `<name>@<host>` | automation framework (`chief_of_staff.merge_inventory`) | **migrate** with its enrolment (hook `chief-of-staff`), so the chief does not enrol the session twice. **Keep as history** when NEW already has its own row: the chief ages the old one out as `gone`. Left while the chief that writes the file runs, because it rewrites the file without a lock |
+| Firstmate registration | `$XDG_STATE_HOME/coordinator/firstmate/<machine key>/state/chief-session.json`, and `registry.json`'s chief fields beside it | `native_agent_name`, `session` (`<name>@<host>`), `tmux_target` | ai-cli-utils (`ai c -F`) | **migrate** (core). Left while its tmux target is live |
+| Chief registry VP row | the same `registry.json`, `vp_sessions[]` | `vp_id` `<name>@<host>` | automation framework (`firstmate.merge_inventory`) | **migrate** with its enrolment (hook `firstmate`), so the chief does not enrol the session twice. **Keep as history** when NEW already has its own row: the chief ages the old one out as `gone`. Left while the chief that writes the file runs, because it rewrites the file without a lock |
 | Worktree determinations | `$XDG_STATE_HOME/automation framework/worktree-lifecycle/index.json` and the per-repo reap ledgers it indexes | `worktree_path` / `candidate_id` inside `.worktrees/OLD` or `.worktrees/OLD-agents` | automation framework (`worktree_determinations.py`) | **keep as history**, each named (hook `worktree-determinations`): a determination judged one path at a proof digest that includes the branch the migration renames, so it cannot carry, and the reconciler asks once at the new path. The ledgers are append-only |
 | Work-queue session files | `~/.claude/state/wq/session-<host>_OLD.json`, `heartbeat-<host>_OLD`, `goal-cleared-<host>_OLD` (and `unknown_OLD`, the id used when no machine resolved) | wq id `<host>/<name>` | automation framework (`wq_hooks.py`, `queue_waker.py`) | **remove when proved stale** (hook `work-queue`): the record is rewritten at every start and names a transcript path the migration moved; the heartbeat is a throttle stamp; the goal-cleared mark is a byte offset into a transcript the migration rewrote. Left while the heartbeat is inside the waker's three-window lease |
 | Peer-relay cursors | `$XDG_STATE_HOME/automation framework/peer-relay/<project slug>__<session id>.{offset,seen.json}` | project slug of `.worktrees/OLD` or `OLD-agents/<leaf>` | automation framework (`peer_relay_verify.py`) | seen set **migrated** to the new slug (hook `peer-relay`); offset **removed** (it no longer lands on a line once the transcript's cwd fields are rewritten; first sight starts at end of file); both removed when NEW has its own cursor or no transcript remains. Left while the old transcript has not moved |
@@ -859,6 +890,11 @@ still running under OLD finishes nothing: OLD is the session being migrated away
 
 `-P/--allow-partial-migration` on `ai c` (and `ai g`/`ai p`/`ai cx`, forwarded to
 the remote side of `-R`) and on `ai sessions relaunch` starts the session anyway.
+Every refusal names that launch first, before the `--finish` command, because the
+session is usually still usable, for instance to fix its own leftover: `ai c NEW -P`
+for a launch, `ai sessions relaunch NAME -P` (or `ai c NEW -P`) for a relaunch, and
+`ai c NEW -R -P` from the launching machine when the remote side of `-R` refused, whose
+`--finish` command runs on the remote host.
 It is read only from that invocation's command line, never from config, the
 environment or a boot recipe. The launch prints one warning per partial pair naming
 the parts left, which also goes into the launch log, and records nothing, so the

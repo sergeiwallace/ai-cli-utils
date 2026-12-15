@@ -77,7 +77,7 @@ def test_given_a_swallowed_refusal_when_the_test_ends_then_the_attempt_is_still_
     """Prevention without a report is how this class of defect survives, so record both."""
     # A caller that catches broadly, as production and several tests here do.
     with contextlib.suppress(RuntimeError):
-        os.execvp("bash", ["bash", "-c", "mosh user@example.com -- ai c"])
+        os.execvp("bash", ["bash", "-c", "mosh user@example.com -- ai c"])  # bare-bash-ok: refused before it spawns
 
     assert expect_protected_spawn == ["mosh"], (
         "the exception was caught, so only the record can tell the test it reached a protected boundary"
@@ -126,6 +126,8 @@ def test_given_a_shell_running_a_script_path_when_inspected_then_the_path_is_not
     [
         (["zsh", "-c", "ssh host"], "ssh"),
         (["bash", "-lc", "exec ssh host"], "ssh"),
+        (["C:/Program Files/Git/usr/bin/bash.EXE", "-c", "ssh host"], "ssh"),
+        (["C:/Program Files/Git/usr/bin/sh.exe", "-c", "mosh user@example.com"], "mosh"),
         (["sh", "-c", "(/usr/bin/ssh host)"], "ssh"),
         (["bash", "-c", "true && osascript -e beep"], "osascript"),
         (["cmd.exe", "/c", "claude --version"], "claude"),

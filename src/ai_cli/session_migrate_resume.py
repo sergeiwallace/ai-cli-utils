@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import session_migrate as m
 from . import session_migrate_links as _links
+from .branch_rename import recover_branch_anchored
+from .session import _registered_worktree_at, registered_worktrees
+from .session_adopt import _APPEND_ONLY_SERIES_SUFFIXES, _can_concat_series, _concat_series
 from .venv_relocate import needs_relocation, repoint_checkout_record, stale_checkout_record
+from .worktree_move import _locked
 
 # Include absent optional parts so dry and real runs expose the same inventory.
 PARTS = (
@@ -57,6 +63,7 @@ PARTS = (
 
 @dataclass
 class HomePlan:
+    projects: list[Path]
     moves: list[m.PlannedMove] = field(default_factory=list)
     #: ``(part, action)``: each write and the part it is reported under.
     actions: list[tuple[str, Callable[[], object]]] = field(default_factory=list)
@@ -84,6 +91,72 @@ def _stale_transcript(path: Path, old_wt: Path, new_wt: Path, old: str) -> bool:
     return False
 
 
+def _same_project_contents(left: Path, right: Path) -> bool:
+    left_stat, right_stat = left.lstat(), right.lstat()
+    if stat.S_ISDIR(left_stat.st_mode) and stat.S_ISDIR(right_stat.st_mode):
+        children = {child.name for child in left.iterdir()}
+        return children == {child.name for child in right.iterdir()} and all(
+            _same_project_contents(left / name, right / name) for name in sorted(children)
+        )
+    if not (stat.S_ISREG(left_stat.st_mode) and stat.S_ISREG(right_stat.st_mode)):
+        return False
+    if left_stat.st_size != right_stat.st_size:
+        return False
+    with left.open("rb") as left_file, right.open("rb") as right_file:
+        for block in iter(lambda: left_file.read(65536), b""):
+            if block != right_file.read(len(block)):
+                return False
+        return not right_file.read(1)
+
+
+def _redundant_project_dir(old: Path, new: Path) -> Path | None:
+    if old.is_symlink() or new.is_symlink() or not (old.is_dir() and new.is_dir()):
+        return None
+    if next(old.iterdir(), None) is None:
+        return old
+    if next(new.iterdir(), None) is None:
+        return new
+    return old if _same_project_contents(old, new) else None
+
+
+def _project_conflict(source: Path, dest: Path) -> m.MigrationError:
+    return m.MigrationError(
+        f"both project directories exist and cannot be merged at {source} and {dest}; "
+        "reconcile these entries before finishing the migration"
+    )
+
+
+def _move_project_entry(source: Path, dest: Path) -> None:
+    if os.path.lexists(dest):
+        raise _project_conflict(source, dest)
+    source.rename(dest)
+
+
+def _plan_project_merge(source: Path, dest: Path, archive: Path, add: Callable) -> None:
+    """Preflight every entry before scheduling a merge into a retained project directory."""
+    if not all(path.is_dir() and not path.is_symlink() for path in (source, dest)):
+        raise _project_conflict(source, dest)
+    for entry in sorted(source.iterdir()):
+        target = dest / entry.name
+        if not os.path.lexists(target):
+            add("project dir", entry, target, lambda p=entry, q=target: _move_project_entry(p, q), verb="move")
+        elif _same_project_contents(entry, target):
+            add(
+                "project dir",
+                entry,
+                m._archive_target(archive, entry.name),
+                lambda p=entry: m._archive_file(p, archive),
+                verb="archive",
+            )
+        elif _can_concat_series(entry, target):
+            add("project dir", entry, target, lambda p=entry, q=target: _concat_series(p, q), verb="concat")
+        elif entry.name in _APPEND_ONLY_SERIES_SUFFIXES and entry.is_dir() and target.is_dir():
+            _plan_project_merge(entry, target, archive / entry.name, add)
+        else:
+            raise _project_conflict(entry, target)
+    add("project dir", source, "empty directory", source.rmdir, verb="remove")
+
+
 def plan_home(
     repo: Path,
     old_wt: Path,
@@ -91,6 +164,7 @@ def plan_home(
     old: str,
     new: str,
     home: Path,
+    state: Path,
     *,
     link_pairs: list[tuple[Path, Path]],
 ) -> HomePlan:
@@ -98,20 +172,59 @@ def plan_home(
 
     ``link_pairs`` are the roots the migration renames; each link in the slot naming one is planned.
     """
-    plan = HomePlan()
+    old_pd, new_pd = m.cc_project_dir(old_wt, home), m.cc_project_dir(new_wt, home)
+    plan = HomePlan(projects=[old_pd if old_pd.is_dir() else new_pd])
 
-    def add(kind, source, dest, action):
-        plan.moves.append(m.PlannedMove(kind, str(source), str(dest), "rewrite"))
+    def add(kind, source, dest, action, *, verb="rewrite"):
+        plan.moves.append(m.PlannedMove(kind, str(source), str(dest), verb))
         plan.actions.append((kind, action))
 
     old_branch, new_branch = f"wt-{old}", f"wt-{new}"
-    branch = m.rename_branch_anchored(repo, old_branch, new_branch, dry_run=True)
+    nested_wt = _registered_worktree_at(new_wt / old, registered_worktrees(repo))
+    if nested_wt is not None:
+        if _locked(repo, nested_wt):
+            raise m.MigrationError(
+                f"nested worktree {nested_wt} is locked; unlock and remove it manually before retrying"
+            )
+        nested_branch = m._git(nested_wt, "symbolic-ref", "--short", "HEAD").stdout.strip()
+        if nested_branch != old_branch:
+            current = nested_branch or "detached HEAD"
+            raise m.MigrationError(
+                f"nested worktree {nested_wt} is on {current}, not {old_branch}; inspect and move or remove it before retrying"
+            )
+        status = m._git(nested_wt, "status", "--porcelain")
+        if status.returncode != 0 or status.stdout.strip():
+            raise m.MigrationError(
+                f"nested worktree {nested_wt} has uncommitted changes; inspect and move or remove it before retrying"
+            )
+    branch = recover_branch_anchored(
+        repo,
+        old_branch,
+        new_branch,
+        worktree=new_wt,
+        releasing_worktree=nested_wt,
+        dry_run=True,
+    )
+    if nested_wt is not None and not branch.tip:
+        raise m.MigrationError(
+            f"nested worktree {nested_wt} has no commit on {old_branch}; inspect and remove it before retrying"
+        )
     if branch.tip:
         if not branch.ok:
             raise m.MigrationError(f"branch recovery refused: {branch.error}")
+        if nested_wt is not None:
+
+            def remove_nested(path=nested_wt):
+                removed = m._git(repo, "worktree", "remove", str(path))
+                if removed.returncode != 0:
+                    raise m.MigrationError(
+                        f"nested worktree removal failed for {path}: {(removed.stderr or '').strip()}"
+                    )
+
+            add("worktree", nested_wt, f"remove nested worktree inside {new_wt}", remove_nested)
 
         def rename():
-            done = m.rename_branch_anchored(repo, old_branch, new_branch)
+            done = recover_branch_anchored(repo, old_branch, new_branch, worktree=new_wt)
             if not done.ok:
                 raise m.MigrationError(f"branch recovery failed: {done.error}")
 
@@ -137,13 +250,32 @@ def plan_home(
         add("venv back-pointer", record, new_wt, lambda: repoint_checkout_record(record, old_wt, new_wt))
     plan.links = _links.scan([(new_wt, new_wt)], link_pairs)
     plan.moves += [m.PlannedMove(*line) for line in _links.describe(plan.links)]
-    old_pd, new_pd = m.cc_project_dir(old_wt, home), m.cc_project_dir(new_wt, home)
-    if old_pd.exists() and new_pd.exists():
-        raise m.MigrationError(f"both project directories exist: {old_pd} and {new_pd}; refusing to merge")
-    if old_pd.is_dir():
-        add("project dir", old_pd, new_pd, lambda: old_pd.rename(new_pd))
-    project = old_pd if old_pd.is_dir() else new_pd
-    for path in sorted(project.glob("*.jsonl")):
+    if os.path.lexists(old_pd) and os.path.lexists(new_pd):
+        redundant = _redundant_project_dir(old_pd, new_pd)
+        if redundant is None:
+            archive = m._entry_archive(old_pd.parent, state, old, new, part="project-dir")
+            _plan_project_merge(old_pd, new_pd, archive / old_pd.name, add)
+            plan.projects = [new_pd, old_pd]
+        else:
+            archive = m._entry_archive(redundant.parent, state, old, new, part="project-dir")
+            target = m._archive_target(archive, redundant.name)
+
+            def archive_project_dir():
+                """Keep the retained history at OLD or NEW so an interrupted finish can resume."""
+                archive.mkdir(mode=0o700, parents=True, exist_ok=True)
+                redundant.rename(m._archive_target(archive, redundant.name))
+
+            add("project dir", redundant, target, archive_project_dir, verb="archive")
+            if redundant == old_pd:
+                plan.projects = [new_pd]
+    if plan.projects == [old_pd]:
+        add("project dir", old_pd, new_pd, lambda: _move_project_entry(old_pd, new_pd))
+
+    retained = {}
+    for project in plan.projects:
+        for path in sorted(project.glob("*.jsonl")):
+            retained.setdefault(path.name, path)
+    for path in retained.values():
         if _stale_transcript(path, old_wt, new_wt, old):
             dest = new_pd / path.name
 
@@ -153,7 +285,8 @@ def plan_home(
                 m.neutralise_worktree_state(dest, new_wt)
 
             add("transcript title", path, dest, rewrite)
-    for move in m.plan_job_names(project, old, new, home):
+    job_moves = {move.source: move for project in plan.projects for move in m.plan_job_names(project, old, new, home)}
+    for move in job_moves.values():
         plan.moves.append(move)
         plan.actions.append((move.kind, lambda record=Path(move.source): _job_name(record, old, new)))
     return plan
@@ -224,7 +357,9 @@ def summarize(result: m.MigrationResult, *, resumed: bool) -> None:
             status = deferred
         elif move.action.startswith(("skipped:", "left alone", "kept", "left in place")) or move.action == "conflict":
             status = f"{'' if move.action.startswith('skipped:') else 'skipped: '}{move.action} {move.dest}".strip()
-        elif move.action == "report" and not move.kind.startswith("hook "):
+        elif (move.action == "report" and not move.kind.startswith("hook ")) or (
+            move.action.startswith("not read:") and "is not installed on this host" in move.action
+        ):
             status = "skipped: informational"
         elif move.action == "publish needed":
             status = "skipped: publish needed, no publish command is configured"
@@ -244,7 +379,13 @@ def summarize(result: m.MigrationResult, *, resumed: bool) -> None:
     result.parts = parts
 
 
-def run(repo: Path, old: str, new: str, **kwargs) -> m.MigrationResult:
+def run(repo: Path, old: str, new: str, *, preview: m.MigrationResult | None = None, **kwargs) -> m.MigrationResult:
+    """Plan, then write, the migration of ``old`` to ``new``: a fresh start, or the finish of one that moved.
+
+    A writing run freezes a read-only plan before its first write. ``preview`` is a dry run of
+    this pair its caller made just before, with nothing waiting between them, and serves as
+    that frozen plan, so the pair is not planned twice in a row; without one, the run plans.
+    """
     repo = repo.resolve()
     state = kwargs.get("state_dir") or m._config.get_xdg_state_home()
     old_wt, new_wt = repo / ".worktrees" / old, repo / ".worktrees" / new
@@ -264,7 +405,8 @@ def run(repo: Path, old: str, new: str, **kwargs) -> m.MigrationResult:
         result = call(repo, old, new, **kwargs)
     else:
         # Freeze the read-only plan before any writes, including hook preflights.
-        preview = call(repo, old, new, **{**kwargs, "dry_run": True})
+        if preview is None or not preview.dry_run or (preview.old, preview.new) != (old, new):
+            preview = call(repo, old, new, **{**kwargs, "dry_run": True})
         if preview.live:
             raise m.LiveSessionError(preview.live)
         try:

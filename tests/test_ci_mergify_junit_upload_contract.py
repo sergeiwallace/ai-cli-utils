@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+import posix_shell
 import pytest
 import yaml
 
@@ -132,7 +132,7 @@ def _write_stub(directory: Path, name: str, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-@pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="runs step under bash")
+@pytest.mark.skipif(sys.platform == "win32" or posix_shell.bash() is None, reason="runs step under bash")
 def test_given_upload_step_when_oidc_is_absent_then_it_skips_cleanly_with_exit_zero(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -148,7 +148,7 @@ def test_given_upload_step_when_oidc_is_absent_then_it_skips_cleanly_with_exit_z
         "SHARD_RESULT": "success",
     }
     result = subprocess.run(
-        ["bash", "-c", _upload_step()["run"]],
+        [posix_shell.require_bash(), "-c", _upload_step()["run"]],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -161,7 +161,7 @@ def test_given_upload_step_when_oidc_is_absent_then_it_skips_cleanly_with_exit_z
     assert not log.exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="runs step under bash")
+@pytest.mark.skipif(sys.platform == "win32" or posix_shell.bash() is None, reason="runs step under bash")
 def test_given_upload_step_when_no_junit_reports_exist_then_it_skips_cleanly_with_exit_zero(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -176,7 +176,7 @@ def test_given_upload_step_when_no_junit_reports_exist_then_it_skips_cleanly_wit
         "SHARD_RESULT": "success",
     }
     result = subprocess.run(
-        ["bash", "-c", _upload_step()["run"]],
+        [posix_shell.require_bash(), "-c", _upload_step()["run"]],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -189,7 +189,7 @@ def test_given_upload_step_when_no_junit_reports_exist_then_it_skips_cleanly_wit
     assert not log.exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="runs step under bash")
+@pytest.mark.skipif(sys.platform == "win32" or posix_shell.bash() is None, reason="runs step under bash")
 @pytest.mark.parametrize(("shard_result", "expected_exit_code"), [("success", "0"), ("failure", "1")])
 @pytest.mark.parametrize("report_path", ["junit/junit.xml", "junit/junit-linux-0/junit.xml"])
 def test_given_upload_step_when_oidc_and_junit_exist_then_pinned_mergify_runs_and_nonzero_exit_still_passes(
@@ -211,7 +211,7 @@ def test_given_upload_step_when_oidc_and_junit_exist_then_pinned_mergify_runs_an
         "SHARD_RESULT": shard_result,
     }
     result = subprocess.run(
-        ["bash", "-c", _upload_step()["run"]],
+        [posix_shell.require_bash(), "-c", _upload_step()["run"]],
         cwd=tmp_path,
         env=env,
         capture_output=True,

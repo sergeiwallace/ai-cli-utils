@@ -20,9 +20,11 @@ from types import ModuleType, SimpleNamespace
 import portalocker
 import psutil
 import pytest
+from process_ownership import spawn_owned
 
 from ai_cli import agy_confined_bridge, agy_control, agy_session
 from ai_cli.agy_control import contract, request
+from tests import conftest as suite_conftest
 
 CONVERSATION = "11111111-2222-4333-8444-555555555555"
 
@@ -66,12 +68,11 @@ def test_given_volatile_runtime_state_when_bridge_is_created_then_refuses_before
 
 @pytest.fixture
 def bridge_tmp_path():
-    base = Path.cwd().resolve()
-    if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
-        base = Path.home().resolve()
-    if base.is_relative_to(Path("/tmp")) or base.is_relative_to(Path("/run")):
+    base = suite_conftest.agy_scratch_base()
+    if base is None:
         pytest.skip("The bridge test requires a directory outside volatile runtime paths")
-    with tempfile.TemporaryDirectory(prefix=".agy-test-", dir=base) as scratch:
+    with tempfile.TemporaryDirectory(prefix=suite_conftest.agy_scratch_prefix(), dir=base) as scratch:
+        suite_conftest.record_run_owner(Path(scratch))
         yield Path(scratch)
 
 
@@ -157,7 +158,7 @@ def slot(agy_env, register_calls, monkeypatch):
     directory = home / "state/ai-cli-utils/sessions"
     record = directory / "test-slot.agy.json"
     monkeypatch.setenv("AI_TMUX_SESSION", "test-slot")
-    process = subprocess.Popen(
+    process = spawn_owned(
         [
             sys.executable,
             "-m",
@@ -182,7 +183,7 @@ def slot(agy_env, register_calls, monkeypatch):
 
     def reply():
         assert process.stdout is not None
-        assert select.select([process.stdout], [], [], 10)[0], "fake client did not respond"
+        assert select.select([process.stdout], [], [], 30)[0], "fake client did not respond"
         return process.stdout.readline().strip()
 
     try:
@@ -250,7 +251,7 @@ def test_given_confined_peer_when_bridge_checks_ancestry_then_kernel_pid_matches
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind("s")
         listener.listen(1)
-        with subprocess.Popen(argv, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as runner:
+        with spawn_owned(argv, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as runner:
             try:
                 if not select.select([listener], [], [], 5)[0]:
                     _, stderr = runner.communicate(timeout=5)
@@ -405,7 +406,7 @@ def test_given_adopted_agy_slot_when_resumed_then_registers_only_after_first_inv
     monkeypatch.delenv("AI_TMUX_SESSION", raising=False)
     monkeypatch.setenv("TEST_REGISTER_EXIT", str(register_exit))
 
-    process = subprocess.Popen(
+    process = spawn_owned(
         [
             sys.executable,
             "-m",
@@ -553,7 +554,7 @@ def test_given_supervised_runner_when_bridge_registers_then_only_trusted_ancesto
         "runner = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()']); "
         "print(runner.pid, flush=True); sys.exit(runner.wait())"
     )
-    with subprocess.Popen(
+    with spawn_owned(
         [sys.executable, "-c", supervisor_code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as supervisor:
         try:

@@ -6,6 +6,7 @@ import time
 from contextlib import ExitStack
 
 import pytest
+from process_ownership import spawn_owned
 
 
 @pytest.fixture
@@ -44,7 +45,7 @@ with copier_mirror_lock():
     with output.open("w") as log, ExitStack() as processes:
         with mirror_lock():
             events.write_text("first entered\n")
-            waiter = processes.enter_context(subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT))
+            waiter = processes.enter_context(spawn_owned(command, stdout=log, stderr=subprocess.STDOUT))
             deadline = time.monotonic() + 10
             # The wait notice is the barrier: it confirms that acquisition was attempted.
             while "Waiting for Copier mirror lock" not in output.read_text():

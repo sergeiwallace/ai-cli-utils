@@ -32,6 +32,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+import posix_shell
 import pytest
 
 from ai_cli.session_script import get_engine_script
@@ -76,7 +77,7 @@ def _extract_toggle_block(script: str) -> str:
 def _run_toggle_block(tmp_path, engine: str, block: str) -> subprocess.CompletedProcess:
     snippet = textwrap.dedent(f'engine="{engine}"\n') + block
     return subprocess.run(
-        ["bash", "-c", snippet],
+        [posix_shell.require_bash(), "-c", snippet],
         cwd=str(tmp_path),
         env={"PATH": _minimal_path_with_python3()},
         capture_output=True,

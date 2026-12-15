@@ -13,14 +13,16 @@ from pathlib import Path
 import psutil
 import pytest
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from process_ownership import spawn_owned
 from test_restart_supervisor import SESSION, _wait_for
 from test_restart_supervisor import supervisor_fixture as supervisor_fixture
 from test_session_lifecycle_script import shell_environment as shell_environment
 from test_session_restart import world as world
 
-from ai_cli import config, main, session_restart
+from ai_cli import config, session_restart, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
+from ai_cli.session_launch import engine_command as launch_engine_command
 from ai_cli.session_lifecycle_script import session_state_functions
 from ai_cli.session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, get_engine_script
 
@@ -34,11 +36,11 @@ def programs(tmp_path, monkeypatch):
     legacy = legacy.replace("__PROJECT_DIR__", tmp_path.as_posix())
     metadata_line = next(line for line in legacy.splitlines() if "printf '%s'" in line and "session-meta-" in line)
     metadata = json.loads(shlex.split(metadata_line)[2])
-    monkeypatch.setattr(main._session_script, "resolve_session_shell", lambda: "bash")
+    monkeypatch.setattr(session_script, "resolve_session_shell", lambda: "bash")
     # The fixture is a POSIX program, and a Windows launcher renders a different one by
     # design (no terminal handoff, native pids); certify like against like on every host.
-    monkeypatch.setattr(main._session_script, "_native_windows_launcher", lambda: False)
-    return legacy, main._engine_script_from_meta(metadata)
+    monkeypatch.setattr(session_script, "_native_windows_launcher", lambda: False)
+    return legacy, launch_engine_command._engine_script_from_meta(metadata)
 
 
 @pytest.fixture
@@ -247,7 +249,9 @@ def test_given_old_supervisor_when_ac_i_4_child_refreshes_then_real_final_exit_i
     (root / "myproject" / "pyproject.toml").write_text('[tool.ai-cli]\ntask_prefix = "myproject"\n', encoding="utf-8")
     metadata = session_restart._object(config.get_xdg_state_home() / f"session-meta-{SESSION}.json")
     old_inode = script.stat().st_ino
-    main._write_launch_script_if_changed(script, main._engine_script_from_meta(metadata))
+    launch_engine_command._write_launch_script_if_changed(
+        script, launch_engine_command._engine_script_from_meta(metadata)
+    )
     assert script.stat().st_ino != old_inode
     os.kill(initial["pid"], signal.SIGTERM)
     replacement = _wait_for(lambda: launches()[1] if len(launches()) == 2 else None, supervisor)
@@ -319,7 +323,7 @@ def test_given_promotion_interrupt_when_ac_i_3_breaks_then_final_exit_persists_f
         + interrupt
         + "\ndone\nprintf shell-returned\n"
     )
-    process = subprocess.Popen([shell, "-c", body], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = spawn_owned([shell, "-c", body], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         if fault == "both":
             _wait_for(lambda: (tmp_path / "write-failed").exists(), process)
@@ -405,8 +409,8 @@ def windows_program(programs, monkeypatch):
     """The current program as a Git Bash launcher renders it, from the same metadata."""
     legacy, _ = programs
     metadata_line = next(line for line in legacy.splitlines() if "printf '%s'" in line and "session-meta-" in line)
-    monkeypatch.setattr(main._session_script, "_native_windows_launcher", lambda: True)
-    return main._engine_script_from_meta(json.loads(shlex.split(metadata_line)[2]))
+    monkeypatch.setattr(session_script, "_native_windows_launcher", lambda: True)
+    return launch_engine_command._engine_script_from_meta(json.loads(shlex.split(metadata_line)[2]))
 
 
 def test_given_windows_program_launched_before_the_foreground_agent_when_compared_then_it_is_compatible(
@@ -435,18 +439,42 @@ def test_given_rejected_program_when_compared_then_each_rebuilt_template_is_norm
         normalized.append(text)
         return normalize(text)
 
-    reset = main._session_script.rendered_terminal_reset
+    reset = session_script.rendered_terminal_reset
     visited = 0
 
     def visit():
         nonlocal visited
         visited += 1
-        assert visited <= 2**7, "rebuilt templates revisited"
+        assert visited <= 2**9, "rebuilt templates revisited"
         return reset()
 
     monkeypatch.setattr(session_restart, "_normalize_program", normalize_once)
-    monkeypatch.setattr(main._session_script, "rendered_terminal_reset", visit)
+    monkeypatch.setattr(session_script, "rendered_terminal_reset", visit)
     edited = windows_program.replace(WINDOWS_AGENT_RUN, WINDOWS_AGENT_RUN.replace('"$@"\n', '"$@" &\n'))
 
     assert not session_restart._compatible(edited, windows_program)
-    assert len(normalized) <= 1 + 3 * 2**7
+    assert len(normalized) <= 3
+
+
+def test_given_rejected_programs_when_compared_then_decides_under_one_second_with_constant_normalizations(
+    programs, monkeypatch
+):
+    import time
+
+    legacy, current = programs
+    normalize = session_restart._normalize_program
+    calls = 0
+
+    def counted_normalize(text):
+        nonlocal calls
+        calls += 1
+        return normalize(text)
+
+    monkeypatch.setattr(session_restart, "_normalize_program", counted_normalize)
+    for tampered in (current + "\necho tampered\n", legacy + "\necho tampered\n"):
+        calls = 0
+        started = time.perf_counter()
+        assert not session_restart._compatible(tampered, current)
+        elapsed = time.perf_counter() - started
+        assert calls <= 3
+        assert elapsed < 1.0

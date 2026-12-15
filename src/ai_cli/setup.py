@@ -5,6 +5,9 @@ Detects whether a managed AI platform (a CLAUDE.md at the configured projects ro
 default ~/projects) is present and switches CLAUDE.md to the appropriate variant:
   - managed platform detected: lean CLAUDE.md is already correct, no action needed
   - no managed platform: copy CLAUDE-full.md → CLAUDE.md and mark assume-unchanged in git
+
+The native tools (direnv, tmux, zsh) are checked first, wherever it runs. Outside a clone of
+this repository the CLAUDE.md step does not apply, so setup reports it skipped and succeeds.
 """
 
 import shutil
@@ -12,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 from . import output as _out
+from .git_repair import _git_env
 from .output import Tag
 
 
@@ -39,9 +43,14 @@ def _repo_root_from(cwd: Path) -> Path | None:
         capture_output=True,
         text=True,
         cwd=cwd,
+        env=_git_env(),
         check=False,
     )
     return Path(res.stdout.strip()) if res.returncode == 0 else None
+
+
+def _is_this_repository(repo_root: Path) -> bool:
+    return (repo_root / "CLAUDE-full.md").exists() or (repo_root / "src" / "ai_cli").is_dir()
 
 
 def run_setup(cwd: Path | None = None) -> int:
@@ -52,9 +61,6 @@ def run_setup(cwd: Path | None = None) -> int:
     """
     working_dir = cwd or Path.cwd()
     repo_root = _repo_root_from(working_dir)
-    if repo_root is None:
-        _out.error(Tag.SETUP, "configure", "not inside a git repository")
-        return 1
 
     # Install-time native-dependency bootstrap. This is the cross-platform entry
     # point -- setup.sh covers the same ground but is bash-only, so it never runs
@@ -62,7 +68,7 @@ def run_setup(cwd: Path | None = None) -> int:
     # and a host without direnv still gets a correct config.
     from .direnv_setup import ensure_direnv
 
-    ensure_direnv(repo_root)
+    ensure_direnv(repo_root or working_dir)
 
     # tmux, same contract, one extra requirement: verify it EXECUTES, never that
     # `which tmux` answers. A tmux on PATH that cannot load
@@ -104,6 +110,15 @@ def run_setup(cwd: Path | None = None) -> int:
     except Exception as exc:
         _out.emit(Tag.SETUP, "configure", f"note: could not verify zsh ({exc}); sessions will run under bash", err=True)
 
+    if repo_root is None or not _is_this_repository(repo_root):
+        _out.emit(Tag.SETUP, "configure", "✓ Native tools checked")
+        _out.emit(
+            Tag.SETUP,
+            "configure",
+            "  CLAUDE.md step skipped: it applies only in a clone of the ai-cli-utils repository",
+        )
+        return 0
+
     claude_md = repo_root / "CLAUDE.md"
     claude_full_md = repo_root / "CLAUDE-full.md"
 
@@ -135,6 +150,7 @@ def run_setup(cwd: Path | None = None) -> int:
         ["git", "update-index", "--assume-unchanged", "CLAUDE.md"],
         cwd=repo_root,
         capture_output=True,
+        env=_git_env(),
         check=False,
     )
 

@@ -12,6 +12,7 @@ shows it live.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -28,13 +29,17 @@ from typing import TypeGuard
 
 import psutil
 
+from . import configured_command, tmux_binary
 from . import output as _out
-from . import tmux_binary
 from .config import get_xdg_state_home, read_relaunch_config
 from .output import Tag
 
 _BACKGROUND_ID = re.compile(r"[0-9a-f]{8}")
 _DIALOG_OPTION = re.compile(r"❯\s*\d+\.")
+_SGR_SEQUENCE = re.compile(r"\x1b\[([0-9;:]*)m")
+_OSC_SEQUENCE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_SGR_COLOUR_CODES = frozenset({38, 48, 58})
+_SGR_COLOUR_SPAN = {"5": 3, "2": 5}
 # Claude Code's refusal when the `disableAgentView` setting or its environment variable is on.
 _AGENT_VIEW_OFF = re.compile(r"is disabled by (?:CLAUDE_CODE_DISABLE_AGENT_VIEW|the 'disableAgentView' setting)")
 _AGENTS_LIST_TIMEOUT_SECONDS = 15
@@ -301,14 +306,13 @@ def _run_resolver(command: str, session_key: str, tmux_session: str, timeout: fl
         return _ResolverReply(problem=f"has an unparsable command ({error})")
     if not words:
         return _ResolverReply(problem="has an empty command")
-    words[0] = str(Path(words[0]).expanduser())
     with tempfile.TemporaryDirectory(prefix="ai-background-resolver-") as scratch:
         capture = Path(scratch) / "pane.txt"
         if not _capture_pane(tmux_session, capture):
             return _ResolverReply(problem="was skipped because the session pane could not be captured")
         try:
             completed = subprocess.run(
-                [*words, "--session", session_key, "--pane-capture", str(capture)],
+                configured_command.resolve([*words, "--session", session_key, "--pane-capture", str(capture)]),
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -643,20 +647,76 @@ def _tmux(*args: str) -> subprocess.CompletedProcess | None:
         return None
 
 
-def _composer_drawn(tmux_session: str) -> bool:
-    """Whether the pane shows Claude's input box: its prompt line between two rules.
+def _sgr_state(parameters: str, dim: bool, reverse: bool) -> tuple[bool, bool]:
+    """``(dim, reverse)`` after one SGR sequence; a colour's arguments are skipped, so the
+    ``2`` in ``38;2;r;g;b`` or the ``7`` in ``38;5;7`` is never read as dim or reverse."""
+    codes = re.split(r"[;:]", parameters) if parameters else ["0"]
+    index = 0
+    while index < len(codes):
+        code = int(codes[index]) if codes[index].isdigit() else 0
+        if code in _SGR_COLOUR_CODES and index + 1 < len(codes):
+            index += _SGR_COLOUR_SPAN.get(codes[index + 1], 1)
+            continue
+        if code == 0:
+            dim = reverse = False
+        elif code == 2:
+            dim = True
+        elif code == 22:
+            dim = False
+        elif code == 7:
+            reverse = True
+        elif code == 27:
+            reverse = False
+        index += 1
+    return dim, reverse
 
-    A choice dialog marks its selected option with the same ``❯``, followed by a number,
-    and a pane showing one is not taking a prompt.
+
+def _typed_text(raw: str) -> str:
+    """The characters of one captured row that are drawn as typed text.
+
+    Claude Code draws a ghost suggestion and its empty-box hints dim and the cursor in
+    reverse video, so neither counts; every other visible character does.
     """
-    captured = _tmux("capture-pane", "-p", "-t", tmux_session)
+    raw = _OSC_SEQUENCE.sub("", raw)
+    typed: list[str] = []
+    dim = reverse = False
+    offset = 0
+    for match in _SGR_SEQUENCE.finditer(raw):
+        if not (dim or reverse):
+            typed.append(raw[offset : match.start()])
+        dim, reverse = _sgr_state(match.group(1), dim, reverse)
+        offset = match.end()
+    if not (dim or reverse):
+        typed.append(raw[offset:])
+    return "".join(typed)
+
+
+def _composer_state(tmux_session: str) -> str:
+    """``empty`` when the pane shows Claude's input box with nothing typed in it, ``draft``
+    when the box holds typed text, else ``absent``.
+
+    The box is its prompt line between two rules, the lowest such pair on screen, and a
+    draft can wrap onto the rows below the prompt line. A choice dialog marks its selected option with the same
+    ``❯``, followed by a number, and a pane showing one is not taking a prompt.
+    """
+    captured = _tmux("capture-pane", "-e", "-p", "-t", tmux_session)
     if captured is None or captured.returncode != 0:
-        return False
-    lines = [line.strip() for line in captured.stdout.splitlines() if line.strip()][-_COMPOSER_LINES:]
-    if any(_DIALOG_OPTION.match(line) for line in lines):
-        return False
-    rules = sum(1 for line in lines if len(line) >= 10 and set(line) <= {"─"})
-    return rules >= 2 and any(line.startswith("❯") for line in lines)
+        return "absent"
+    rows = [
+        (plain, raw)
+        for raw in captured.stdout.splitlines()
+        if (plain := _SGR_SEQUENCE.sub("", _OSC_SEQUENCE.sub("", raw)).strip())
+    ][-_COMPOSER_LINES:]
+    if any(_DIALOG_OPTION.match(plain) for plain, _ in rows):
+        return "absent"
+    rules = [index for index, (plain, _) in enumerate(rows) if len(plain) >= 10 and set(plain) <= {"─"}]
+    for top, bottom in reversed(list(itertools.pairwise(rules))):
+        box = rows[top + 1 : bottom]
+        if box and box[0][0].startswith("❯"):
+            first = _typed_text(box[0][1]).strip().removeprefix("❯")
+            typed = [first, *(_typed_text(raw) for _, raw in box[1:])]
+            return "draft" if any(text.strip() for text in typed) else "empty"
+    return "absent"
 
 
 def _row_for(background_id: str) -> dict | None:
@@ -695,11 +755,15 @@ def deliver_resume_prompt(
         row = _row_for(background_id)
         if row is None:
             reason = f"background session {background_id} is no longer listed as live"
-        elif is_idle(row) and _composer_drawn(tmux_session):
+        elif not is_idle(row):
+            reason = "the attached session never became idle with its input box drawn"
+        elif (composer := _composer_state(tmux_session)) == "empty":
             delivered, reason = _paste(tmux_session, text, sleep), "tmux could not take the paste"
             if delivered:
                 reason = ""
             break
+        elif composer == "draft":
+            reason = "the attached session's input box holds a draft, which the paste would submit"
         else:
             reason = "the attached session never became idle with its input box drawn"
         if time.monotonic() >= deadline:

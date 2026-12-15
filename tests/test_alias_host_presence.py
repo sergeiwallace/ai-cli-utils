@@ -198,3 +198,84 @@ def test_given_checked_out_projects_clash_when_planning_remote_launch_then_only_
     assert ("target host" in out) == (status == 0)
     if status == 0:
         assert "myapp" in out
+
+
+def _doctor():
+    from unittest.mock import patch
+
+    with patch("ai_cli.direnv_setup.is_bypassed", return_value=True):
+        return run_cli(["ai", "doctor", "--dry-run"])
+
+
+def _alias_rows(stdout):
+    return [line for line in stdout.splitlines() if " aliases " in line]
+
+
+def test_given_two_present_projects_share_a_prefix_when_refused_then_the_message_names_both_registry_files(host):
+    projects_dir, fleet_registry, local_registry = host
+    _write_registry(fleet_registry, {"myworkspace": "ws"})
+    _write_registry(local_registry, {"myapp": "ws"})
+    _present(projects_dir, "myapp", "myworkspace")
+
+    with pytest.raises(ProjectPrefixError) as refused:
+        registered_project_names()
+
+    assert str(fleet_registry) in str(refused.value)
+    assert str(local_registry) in str(refused.value)
+    assert "The fleet registry wins" in str(refused.value)
+
+
+def test_given_two_present_projects_share_a_prefix_when_doctor_runs_then_it_reports_the_conflict(host):
+    projects_dir, fleet_registry, local_registry = host
+    _write_registry(fleet_registry, {"myworkspace": "ws"})
+    _write_registry(local_registry, {"myapp": "ws"})
+    _present(projects_dir, "myapp", "myworkspace")
+
+    code, stdout, err = _doctor()
+
+    assert code == 0, err
+    rows = _alias_rows(stdout)
+    assert len(rows) == 1, stdout
+    assert "WARN" in rows[0]
+    assert "'ws'" in rows[0] and "myapp" in rows[0] and "myworkspace" in rows[0]
+    assert str(local_registry) in rows[0]
+
+
+def test_given_a_local_prefix_disagrees_with_the_fleet_registry_when_doctor_runs_then_it_reports_the_local_file(host):
+    projects_dir, fleet_registry, local_registry = host
+    _write_registry(fleet_registry, {"myapp": "ap"})
+    _write_registry(local_registry, {"myapp": "mya"})
+    _present(projects_dir, "myapp")
+
+    _code, stdout, _err = _doctor()
+
+    rows = _alias_rows(stdout)
+    assert len(rows) == 1, stdout
+    assert "WARN" in rows[0] and "'mya'" in rows[0] and "'ap'" in rows[0]
+    assert str(local_registry) in rows[0]
+
+
+def test_given_consistent_registries_when_doctor_runs_then_aliases_read_ok(host):
+    projects_dir, fleet_registry, local_registry = host
+    _write_registry(fleet_registry, {"myapp": "ap"})
+    _write_registry(local_registry, {"mytool": "mt"})
+    _present(projects_dir, "myapp", "mytool")
+
+    _code, stdout, _err = _doctor()
+
+    rows = _alias_rows(stdout)
+    assert len(rows) == 1, stdout
+    assert "OK" in rows[0] and "WARN" not in rows[0]
+
+
+def test_given_a_conflict_already_warned_at_load_when_doctor_runs_then_it_is_still_reported(host, capsys):
+    _projects_dir, fleet_registry, local_registry = host
+    _write_registry(fleet_registry, {"myworkspace": "ws"})
+    _write_registry(local_registry, {"myapp": "ws"})
+    registered_project_names()
+    capsys.readouterr()
+
+    _code, stdout, _err = _doctor()
+
+    rows = _alias_rows(stdout)
+    assert len(rows) == 1 and "WARN" in rows[0], stdout

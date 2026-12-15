@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from ai_cli.main import _ensure_dolt_server
+from ai_cli.session_cli.services import _ensure_dolt_server
 
 
 def test_given_configured_script_path_when_launching_then_runs_ensure(monkeypatch, tmp_path):
@@ -22,7 +22,7 @@ def test_given_configured_script_path_when_launching_then_runs_ensure(monkeypatc
     config = {"dolt_server": {"script_path": str(script)}}
 
     with (
-        patch("ai_cli.main.load_config", return_value=config),
+        patch("ai_cli.session_cli.services.load_config", return_value=config),
         patch("ai_cli.main.subprocess.run") as run,
     ):
         _ensure_dolt_server()
@@ -49,7 +49,7 @@ def test_given_projects_dir_config_when_launching_then_resolves_its_dolt_server(
     monkeypatch.chdir(other_cwd)
 
     with (
-        patch("ai_cli.main.load_config", return_value={}),
+        patch("ai_cli.session_cli.services.load_config", return_value={}),
         patch("ai_cli.config.load_config", return_value={"project": {"environment_repo": "myhub"}}),
         patch("ai_cli.config._get_projects_dir", return_value=tmp_path),
         patch("ai_cli.main.subprocess.run") as run,
@@ -72,7 +72,7 @@ def test_given_no_environment_repo_configured_when_launching_then_a_sibling_supe
     monkeypatch.chdir(other_cwd)
 
     with (
-        patch("ai_cli.main.load_config", return_value={}),
+        patch("ai_cli.session_cli.services.load_config", return_value={}),
         patch("ai_cli.config.load_config", return_value={}),
         patch("ai_cli.config._get_projects_dir", return_value=tmp_path),
         patch("ai_cli.main.subprocess.run") as run,
@@ -88,7 +88,7 @@ def test_given_no_supervisor_when_launching_then_does_not_run_a_guess(monkeypatc
     monkeypatch.chdir(tmp_path)
 
     with (
-        patch("ai_cli.main.load_config", return_value={}),
+        patch("ai_cli.session_cli.services.load_config", return_value={}),
         patch("ai_cli.config._get_projects_dir", return_value=empty_projects_dir),
         patch("ai_cli.main.subprocess.run") as run,
     ):

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -28,6 +27,7 @@ from unittest.mock import patch
 import psutil
 import pytest
 import test_session_migrate
+from process_ownership import reap, spawn_owned
 from test_session_migrate import NEW, OLD, UUID, _finish, _git, _jsonl, _migrate, run_cli
 
 from ai_cli import session_migrate as m
@@ -129,7 +129,7 @@ def test_given_a_process_working_in_a_pruned_entry_when_finished_then_the_contai
     # working directory is the entry.
     pid_file = slot["state"] / "worker.pid"
     script = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(120)"
-    worker = subprocess.Popen([sys.executable, "-c", script], cwd=container / "pruned-leaf")
+    worker = spawn_owned([sys.executable, "-c", script], cwd=container / "pruned-leaf")
     try:
         deadline = time.monotonic() + 30
         while not (pid_file.is_file() and pid_file.read_text()) and time.monotonic() < deadline:
@@ -143,8 +143,7 @@ def test_given_a_process_working_in_a_pruned_entry_when_finished_then_the_contai
             children = []
         for process in children:
             process.kill()
-        worker.kill()
-        worker.wait()
+        reap(worker)
 
     assert code == 1, out + err
     # Either process of a launcher pair works in the entry, so either may be the one named.
