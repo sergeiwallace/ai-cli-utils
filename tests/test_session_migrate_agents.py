@@ -547,23 +547,82 @@ def test_given_a_landed_old_slot_in_another_repo_when_the_home_slot_is_migrated_
     assert f"leftover slot: {slot} (removed" in out
 
 
-@pytest.mark.parametrize("kind", ["uncommitted", "unlanded"])
-def test_given_an_old_slot_holding_unlanded_work_when_migrated_then_it_is_kept_named_and_exits_1(leftover, kind):
-    slot = leftover["slot"]
+def _hold_unlanded_work(slot: Path, kind: str) -> None:
     (slot / "wip.txt").write_text("not committed\n")
     if kind == "unlanded":
         _git("add", "wip.txt", cwd=slot)
         _git("commit", "-qm", "local only", cwd=slot)
+
+
+@pytest.mark.parametrize("kind", ["uncommitted", "unlanded"])
+def test_given_an_old_slot_holding_unlanded_work_when_migrated_then_it_moves_to_the_new_name(leftover, kind):
+    slot, second = leftover["slot"], leftover["second"]
+    _hold_unlanded_work(slot, kind)
+    dest = second / ".worktrees" / NEW
+    tip = _git("rev-parse", "HEAD", cwd=slot).strip()
     _live(leftover["home_slot"], name=NEW)
+
+    code, out, err = _run_in(leftover, second, "-y")
+
+    assert code == 0, out + err
+    assert not slot.exists()
+    assert (dest / "wip.txt").read_text() == "not committed\n"
+    assert _git("rev-parse", "HEAD", cwd=dest).strip() == tip
+    assert f"worktree {dest.as_posix()}\n" in _registered(second)
+    assert f"leftover slot: {slot} -> {dest}" in out
+
+
+def test_given_an_old_slot_holding_unlanded_work_when_dry_run_then_its_move_is_listed_and_nothing_changes(
+    leftover,
+):
+    _hold_unlanded_work(leftover["slot"], "unlanded")
+    _live(leftover["home_slot"], name=NEW)
+    before = snapshot_tree(leftover["projects"])
+
+    code, out, err = _run_in(leftover, leftover["second"], "-n")
+
+    assert code == 0, out + err
+    assert f"leftover slot: {leftover['slot']} -> {leftover['second'] / '.worktrees' / NEW}" in out
+    assert snapshot_tree(leftover["projects"]) == before
+
+
+def test_given_an_old_slot_holding_unlanded_work_and_a_new_name_folder_when_migrated_then_it_is_kept_and_exits_1(
+    tmp_path,
+):
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    home = _init_pushed(projects, "homerepo")
+    _git("worktree", "add", "-q", str(home / ".worktrees" / OLD), "-b", f"wt-{OLD}", cwd=home)
+    second = _init_pushed(projects, "secondrepo")
+    slot = second / ".worktrees" / OLD
+    _git("worktree", "add", "-q", "--no-track", str(slot), "-b", f"wt/{OLD}/fix-thing", "origin/main", cwd=second)
+    _hold_unlanded_work(slot, "uncommitted")
+    taken = second / ".worktrees" / NEW
+    taken.mkdir()
     before = snapshot_tree(slot)
+
+    code, out, err = _run_in({"projects": projects}, home, "-y")
+
+    assert code == 1, out + err
+    assert (home / ".worktrees" / NEW).is_dir()
+    assert snapshot_tree(slot) == before
+    assert f"leftover slot: {slot} (kept:" in out
+    assert f"{taken}, which already exists" in out
+
+
+def test_given_an_old_slot_with_its_own_venv_when_it_moves_then_the_venv_names_the_new_path(leftover):
+    slot = leftover["slot"]
+    venv = _venv_in_root(slot, ".venv", slot)
+    pth = venv / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth"
+    dest = leftover["second"] / ".worktrees" / NEW
+    _live(leftover["home_slot"], name=NEW)
 
     code, out, err = _run_in(leftover, leftover["second"], "-y")
 
-    assert code == 1, out + err
-    assert snapshot_tree(slot) == before
-    assert f"worktree {slot.as_posix()}\n" in _registered(leftover["second"])
-    assert f"leftover slot: {slot} (kept:" in out
-    assert ("untracked: wip.txt" if kind == "uncommitted" else "not in") in out + err
+    assert code == 0, out + err
+    moved = dest / ".venv" / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth"
+    assert not pth.exists()
+    assert moved.read_text(encoding="utf-8") == f"{dest}/src\n"
 
 
 def test_given_old_agent_containers_when_a_leftover_is_cleaned_then_empty_ones_go_and_files_are_carried(leftover):
