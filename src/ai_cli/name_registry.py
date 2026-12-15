@@ -1416,7 +1416,8 @@ def check_hand_chosen(
         return "alias", f"reserved name rule refused {name!r}: it is a repo or host alias; choose another name"
     if _TOKEN_RE.fullmatch(name):
         held = held_tokens(snapshot)
-        if int(policy.get("confusable", {}).get("max_edit_distance", 1)):
+        kept = name in policy.get("confusable", {}).get("keep_names", [])
+        if not kept and int(policy.get("confusable", {}).get("max_edit_distance", 1)):
             near = sorted(token for token in held if session_naming.one_edit_apart(name, token))
             if near:
                 return "confusable", f"{name} is one edit from the held name {near[0]} ({snapshot.holder(near[0])})"
@@ -1609,11 +1610,14 @@ def add_name(
     reason: str | None,
     words_for: Callable[[dict], frozenset[str]] | None = None,
     allow_word: bool = False,
+    owner_approved: bool = False,
 ) -> bool:
     """Add ``name`` to the database without reserving it; False when it was already there.
 
     A dictionary word is refused unless ``allow_word``, which also adds it to the
-    published ``keep_names`` in the same commit (:func:`keep_as_name`).
+    published ``keep_names`` in the same commit (:func:`keep_as_name`). ``owner_approved``
+    adds it to ``keep_names`` whether or not it is a word, so a hand-chosen launch also
+    takes it when it is one edit from a held name.
     """
     words_for = words_for or common_words
 
@@ -1623,7 +1627,10 @@ def add_name(
         if out_of_limits:
             raise HandChosenRefusedError("limits", out_of_limits)
         writes: dict[str, bytes | None] = {}
-        if is_common_word(name, policy, words_for(policy)):
+        if owner_approved:
+            if name not in policy.get("confusable", {}).get("keep_names", []):
+                snapshot, writes = keep_as_name(snapshot, name)
+        elif is_common_word(name, policy, words_for(policy)):
             if not allow_word:
                 raise HandChosenRefusedError("word", word_reason(name))
             snapshot, writes = keep_as_name(snapshot, name)

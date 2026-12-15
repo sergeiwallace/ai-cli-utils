@@ -11,6 +11,10 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 ### Added
 
+- `ai add-name -o/--owner-approved NAME` keeps a name the owner approved in the published
+  `keep_names`, so a launch that chooses it by hand is no longer refused for being one edit from a
+  name another session holds. Held names, aliases, title prefix pairs and the length limits still
+  apply.
 - `[resume_restore] command` in `config.toml` runs a command of your own before every Claude Code
   resume, with `{session_id}` replaced by the session's id, so a transcript your deployment archived
   (for example as `<session-id>.jsonl.zst`) is restored first. A failure or timeout stops the resume
