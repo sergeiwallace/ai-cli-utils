@@ -987,7 +987,7 @@ For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the
 
 For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. Resume with `ai p FIRST_NAME -r` from the target repo.
 
-Afterwards it cleans up the old name in every other repo: a clean, landed `.worktrees/OLD` slot is retired (tips anchored, checkout removed), an empty `.worktrees/OLD` folder that git does not register is removed, and an empty `OLD-agents` container removed; anything kept is named with its reason and the command exits 1. On a repo whose OLD slot is such a leftover, it does only that cleanup, even while NEW is live elsewhere.
+Afterwards it cleans up the old name in every other repo: a clean, landed `.worktrees/OLD` slot is retired (tips anchored, checkout removed), one holding unlanded work is moved to `.worktrees/NEW` in that repo, an empty `.worktrees/OLD` folder that git does not register is removed, and an empty `OLD-agents` container removed; anything kept is named with its reason and the command exits 1. On a repo whose OLD slot is such a leftover, it does only that cleanup, even while NEW is live elsewhere.
 
 Every Beads issue assigned to exactly OLD and not closed, in each store under the projects dir, is re-keyed to NEW with `bd --actor OLD update --if-assignee OLD` and a comment; a store bd cannot read is named and the command exits 1, and each changed store is named as needing its publish step. With --finish it re-keys only when this host records that OLD was migrated to NEW; --beads-only does just that re-key, and runs while NEW is live.
 

@@ -804,6 +804,9 @@ class _Leftover:
     slot: Path
     kept: str | None = None
     registered: bool = True
+    dest: Path | None = None
+    venv_record: Path | None = None
+    links: list[_links.StaleLink] = field(default_factory=list)
 
 
 def _without_progress(reason: str) -> str:
@@ -858,6 +861,38 @@ def _stray_slot(repo: Path, old: str) -> _Leftover | None:
     return item
 
 
+def _plan_slot_move(item: _Leftover, old: str, new: str) -> None:
+    """Plan ``item``'s move to ``.worktrees/<new>`` in its repo, or add why it cannot move to its reason."""
+    dest = item.repo / ".worktrees" / new
+    if os.path.lexists(dest):
+        item.kept = f"{item.kept}; it cannot move to {dest}, which already exists"
+        return
+    item.kept, item.dest = None, dest
+    item.venv_record = stale_checkout_record(item.slot / ".venv", item.slot)
+    item.links = _links.scan([(item.slot, dest)], _links.pairs_for([item.repo], item.repo, old, new))
+
+
+def _move_slot(item: _Leftover) -> list[str]:
+    """Move ``item`` to its planned destination with its venv, back-pointer and links; the warnings."""
+    assert item.dest is not None
+    moved, why = move_worktree(item.repo, item.slot, item.dest)
+    if not moved:
+        item.kept = f"it could not move to {item.dest}: {_one_line(why)}"
+        return []
+    warnings: list[str] = []
+    if (item.dest / ".venv").is_dir():
+        try:
+            relocate_venv(item.dest / ".venv", item.slot, item.dest)
+        except OSError as exc:
+            warnings.append(f"virtual environment {item.dest / '.venv'} FAILED to relocate: {_one_line(str(exc))}")
+    if item.venv_record is not None:
+        try:
+            repoint_checkout_record(item.venv_record, item.slot, item.dest)
+        except (OSError, UnicodeDecodeError) as exc:
+            warnings.append(f"venv back-pointer {item.venv_record} FAILED to name {item.dest}: {_one_line(str(exc))}")
+    return warnings + _links.apply(item.links)
+
+
 def _plan_leftovers(
     old: str,
     new: str,
@@ -874,7 +909,9 @@ def _plan_leftovers(
     The proof is ``ai retire-session``'s own, run as a preview: no live owner, nothing
     uncommitted or untracked, and the checked-out commit contained in, or landed on, its
     upstream or ``origin/main``. A live refusal for ``strict`` is raised instead of kept. A
-    folder git does not register is removable only while empty (:func:`_stray_slot`).
+    slot that proof refuses for any other reason, such as unlanded work, moves to
+    ``.worktrees/<new>`` in its repo instead (:func:`_plan_slot_move`). A folder git does not
+    register is removable only while empty (:func:`_stray_slot`).
     """
     from .session_retire import RetireError, retire_session
 
@@ -903,12 +940,14 @@ def _plan_leftovers(
             item.kept = _one_line(str(exc))
         except RetireError as exc:
             item.kept = _one_line(str(exc))
+            _plan_slot_move(item, old, new)
     return found
 
 
 def _describe_leftovers(leftovers: list[_Leftover], dry_run: bool) -> list[PlannedMove]:
     verb = "would be removed" if dry_run else "removed"
-    return [
+    moving = [i for i in leftovers if i.dest is not None and not i.kept]
+    return [PlannedMove("leftover slot", str(i.slot), str(i.dest)) for i in moving] + [
         PlannedMove(
             "leftover slot",
             str(item.slot),
@@ -921,6 +960,7 @@ def _describe_leftovers(leftovers: list[_Leftover], dry_run: bool) -> list[Plann
             "kept" if item.kept else verb,
         )
         for item in leftovers
+        if item not in moving
     ]
 
 
@@ -932,6 +972,9 @@ def _apply_leftovers(
 
     warnings: list[str] = []
     for item in [i for i in leftovers if i.kept is None]:
+        if item.dest is not None:
+            warnings += _move_slot(item)
+            continue
         if not item.registered:
             try:
                 item.slot.rmdir()
