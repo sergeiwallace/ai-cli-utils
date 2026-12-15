@@ -1,0 +1,1 @@
+- `[notifications] command` now expands a leading `~` in its program and replaces the Windows toast too, so one configured command handles every desktop notice on every platform.
