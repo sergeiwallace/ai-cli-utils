@@ -305,8 +305,27 @@ def _open_issue_id(store: Path, marker: str) -> str | None:
     return None
 
 
+def _conflict_fingerprint(ref: str, template_range: str, paths: list[str]) -> str:
+    return hashlib.sha256(json.dumps([ref, template_range, paths]).encode()).hexdigest()
+
+
+def _format_short_conflict_comment(ref: str, paths: list[str], fingerprint: str) -> str:
+    return (
+        f"Backup ref: {ref}\n"
+        f"Conflicted paths: {len(paths)}\n"
+        f"Restore: git worktree add <dir> {ref}\n"
+        f"Conflict fingerprint: {fingerprint}\n"
+    )
+
+
 def _file_under_epic(
-    root: Path, store: Path, template_commit: str, title: str, body: bytes, comment: str | None = None
+    root: Path,
+    store: Path,
+    template_commit: str,
+    title: str,
+    body: bytes,
+    comment: str | None = None,
+    dedupe: tuple[str, list[str], str, str] | None = None,
 ) -> str:
     """File the failure as a child of the one epic for ``template_commit`` in the template's store.
 
@@ -336,6 +355,8 @@ def _file_under_epic(
         child_marker = f"[copier-update:{root.name}]"
         child = _open_issue_id(store, child_marker)
         if child is not None:
+            if dedupe is not None and _has_conflict_comment(store, child, *dedupe):
+                return child
             if comment is not None:
                 body_path.write_text(comment, encoding="utf-8")
             commented = _bd(store, "comments", "add", child, "--file", str(body_path))
@@ -359,7 +380,9 @@ def _tracker_failure(summary: str, proc: subprocess.CompletedProcess) -> str:
     return f"{summary} (exit {proc.returncode}: {text})" if text else f"{summary} (exit {proc.returncode})"
 
 
-def _has_conflict_comment(root: Path, issue: str, paths: list[str], template_range: str, fingerprint: str) -> bool:
+def _has_conflict_comment(
+    root: Path, issue: str, ref: str, paths: list[str], template_range: str, fingerprint: str
+) -> bool:
     from .session_migrate import _bd
 
     listed = _bd(root, "comments", issue, "--json")
@@ -372,7 +395,9 @@ def _has_conflict_comment(root: Path, issue: str, paths: list[str], template_ran
     if not isinstance(comments, list) or any(not isinstance(row, dict) for row in comments):
         raise RuntimeError("recovery comment search returned no comment list")
     legacy_pattern = re.compile(
-        r"Backup anchor: [^\n]+\nConflicted paths: ([^\n]+)\nTemplate commit range: "
+        r"Backup anchor: "
+        + re.escape(ref)
+        + r"\nConflicted paths: ([^\n]+)\nTemplate commit range: "
         + re.escape(template_range)
         + "\n"
         + re.escape(_RESTORE_NOTE)
@@ -387,7 +412,9 @@ def _has_conflict_comment(root: Path, issue: str, paths: list[str], template_ran
         if (
             lines
             and lines[-1] == f"Conflict fingerprint: {fingerprint}"
-            and (lines[0] == _COMMENT_NOTE or lines[0].startswith("Backup anchor: "))
+            and (
+                lines[0] == f"Backup ref: {ref}" or lines[0] == _COMMENT_NOTE or lines[0].startswith("Backup anchor: ")
+            )
         ):
             return True
         legacy = legacy_pattern.fullmatch(body)
@@ -455,10 +482,10 @@ def _file_recovery_issue(
     else:
         header += "Conflicted paths: "
         details = ", ".join(conflicts) or "(semantic failure; inspect snapshot)"
+        paths = sorted(set(conflicts))
+        fingerprint = _conflict_fingerprint(ref, template_range, paths)
         if issue:
-            paths = sorted(set(conflicts))
-            fingerprint = hashlib.sha256(json.dumps([template_range, paths]).encode()).hexdigest()
-            if _has_conflict_comment(root, issue, paths, template_range, fingerprint):
+            if _has_conflict_comment(root, issue, ref, paths, template_range, fingerprint):
                 return issue
             footer = f"Conflict fingerprint: {fingerprint}"
 
@@ -474,15 +501,16 @@ def _file_recovery_issue(
         payload = notice.format(len(payload) - len(tail)).encode("utf-8") + tail
 
     short_comment = None
+    dedupe = None
     if not failure_output:
-        short_comment = (
-            "\n".join(filter(None, (_COMMENT_NOTE, footer if footer.startswith("Conflict fingerprint: ") else "")))
-            + "\n"
-        )
+        short_comment = _format_short_conflict_comment(ref, paths, fingerprint)
+        dedupe = (ref, paths, template_range, fingerprint)
     template_commit = template_range.rpartition("..")[2]
     epic_store = _template_store(root)
     if epic_store is not None and template_commit:
-        return _file_under_epic(root, epic_store, template_commit, title, prefix + payload + suffix, short_comment)
+        return _file_under_epic(
+            root, epic_store, template_commit, title, prefix + payload + suffix, short_comment, dedupe
+        )
 
     if store is None:
         return _save_unfiled_recovery_issue(root, ref, title, prefix + payload + suffix)
