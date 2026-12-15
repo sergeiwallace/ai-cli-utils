@@ -372,7 +372,8 @@ def test_given_repeat_conflicts_when_entry_runs_then_existing_issue_is_commented
         assert args[:3] == ("comments", "add", "issue-1")
         assert args[3] == "--file"
         body = Path(args[4]).read_text(encoding="utf-8")
-        assert previous in body and current in body and "message.txt" in body
+        assert body.startswith(copier_recovery._COMMENT_NOTE)
+        assert "refs/backup/" not in body and "message.txt" not in body
         comments.append({"text": body})
         return subprocess.CompletedProcess(args, 0, "", "")
 
@@ -449,11 +450,12 @@ def test_given_legacy_conflict_comment_when_filing_then_only_new_conflicts_are_a
     assert len(comments) == 2 + new_comment
     if new_comment:
         body = comments[-1]["text"]
-        assert anchor in body and template_range in body
-        assert all(path in body for path in paths)
+        assert body.startswith(copier_recovery._COMMENT_NOTE)
+        assert "Conflict fingerprint: " in body
+        assert anchor not in body and not any(path in body for path in paths)
 
 
-def test_given_oversized_conflict_paths_when_filing_again_then_truncated_comment_still_deduplicates(
+def test_given_oversized_conflict_paths_when_filing_again_then_short_comment_still_deduplicates(
     recovery_store,
 ):
     root, comments = recovery_store
@@ -467,8 +469,9 @@ def test_given_oversized_conflict_paths_when_filing_again_then_truncated_comment
     assert len(comments) == 2
     for comment in comments:
         body = comment["text"]
-        assert len(body.encode()) <= 20 * 1024
-        assert "bytes cut from the beginning" in body and "tail.txt" in body
+        assert len(body.encode()) < 512
+        assert body.startswith(copier_recovery._COMMENT_NOTE)
+        assert "tail.txt" not in body
 
 
 def test_given_unreadable_comment_history_when_update_repeats_then_no_comment_is_written(
