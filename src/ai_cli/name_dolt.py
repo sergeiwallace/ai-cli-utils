@@ -333,7 +333,7 @@ class DoltRegistry(reg.FleetRegistry):
             tables, tip = self._read("main")
             return tables.snapshot(tip, fetched=fetch, policy_schemas=self.policy_schemas)
 
-    def inspect(self) -> reg.Snapshot:
+    def preview(self) -> reg.Snapshot:
         """Read a scratch copy because Dolt opens even a SELECT with a writable journal."""
         if not self.has_clone():
             return reg.Snapshot(tip=None, fetched=False, policy_schemas=self.policy_schemas)

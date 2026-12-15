@@ -596,11 +596,12 @@ class Registry:
         """Read the last local snapshot without fetching or creating a store."""
         return self.snapshot(fetch=False)
 
+    def preview(self) -> Snapshot:
+        """Read the last local snapshot for a dry run that must write nothing."""
+        return self.inspect()
+
     def snapshot(self, *, fetch: bool = True) -> Snapshot:
         raise NotImplementedError
-
-    def inspect(self) -> Snapshot:
-        return self.snapshot(fetch=False)
 
     def prior_hold_source(self, token: str, hold: dict, tip: str | None) -> str | None:
         return None

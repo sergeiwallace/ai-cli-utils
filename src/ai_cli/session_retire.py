@@ -852,7 +852,13 @@ def unretire_identity(name: str, *, dry_run: bool) -> tuple[str, bool] | None:
     registry = discovery.registry
     if registry is None:
         raise RetireError(discovery.reason)
-    snapshot = registry.inspect() if dry_run or isinstance(registry, SqliteRegistry) else registry.snapshot()
+    snapshot = (
+        registry.preview()
+        if dry_run
+        else registry.inspect()
+        if isinstance(registry, SqliteRegistry)
+        else registry.snapshot()
+    )
     if dry_run and isinstance(registry, name_registry.FleetRegistry) and snapshot.tip is None:
         raise RetireError("no cached name registry to preview; run `ai list-names` first")
     if not snapshot.retirement_for(name):
