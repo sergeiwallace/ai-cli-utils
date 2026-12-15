@@ -47,6 +47,8 @@ def launches(tmp_path, monkeypatch, register_repo):
     mosh_handoff = AsyncMock(return_value=0)
     process = Mock(side_effect=AssertionError("client process started"))
     monkeypatch.setattr("ai_cli.session_launch.terminal._exec_handoff", process)
+    reconcile = Mock()
+    monkeypatch.setattr("ai_cli.name_reconcile_trigger._spawn", reconcile)
     tmux_create = Mock(side_effect=AssertionError("tmux session created"))
     monkeypatch.setattr("ai_cli.transport.run_ssh_with_reconnect", handoff)
     monkeypatch.setattr("ai_cli.transport._run_transport_loop", mosh_handoff)
@@ -82,6 +84,7 @@ def launches(tmp_path, monkeypatch, register_repo):
         handoff=handoff,
         mosh_handoff=mosh_handoff,
         process=process,
+        reconcile=reconcile,
         repo=repo,
         tmux_create=tmux_create,
     )
@@ -166,6 +169,7 @@ def assert_refusal(launches, argv, *messages):
         assert message in err
     launches.started.assert_not_called()
     launches.process.assert_not_called()
+    launches.reconcile.assert_not_called()
     launches.handoff.assert_not_called()
     launches.mosh_handoff.assert_not_called()
     launches.tmux_create.assert_not_called()

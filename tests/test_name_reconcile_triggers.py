@@ -8,19 +8,21 @@ a failure.
 from __future__ import annotations
 
 import shutil
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
-from name_fleet import git
+from conftest import run_cli
+from name_fleet import FLOW_BACKEND, REPO, git
 from session_delete_world import TITLE, TOKEN, world
+from test_launch_reserved_client import NAME, launches, reserve
 
 from ai_cli import name_reconcile_trigger as trigger
 from ai_cli.config import get_xdg_state_home
 from ai_cli.main import _cli_group
 
 REAL_SPAWN = trigger._spawn
-__all__ = ["world"]
+__all__ = ["launches", "world"]
 
 
 @pytest.mark.usefixtures("registry_backend")
@@ -100,37 +102,13 @@ def test_given_the_reconcile_cannot_start_when_a_launch_runs_then_the_failure_is
     assert "no such interpreter" in log
 
 
-def _launch(tmp_path, *flags: str) -> MagicMock:
-    from ai_cli.main import cli
-
-    session_launch = MagicMock()
-    with (
-        patch("sys.argv", ["ai", "c", "session-1", *flags]),
-        patch("ai_cli.config.load_config", return_value={"project": {"projects_dir": str(tmp_path)}}),
-        patch("ai_cli.self_update._auto_update_if_stale", return_value=False),
-        patch("ai_cli.session_cli.install._check_launch_install", return_value=None),
-        patch("ai_cli.session_cli.services._ensure_dolt_server"),
-        patch("ai_cli.session_cli.services._ensure_wake_sidecar"),
-        patch("ai_cli.session_cli.install.trigger_background_update"),
-        patch("ai_cli.tunnel._ensure_nats_tunnel"),
-        patch("ai_cli.process_manager._start_stale_session_reaper_for_launch"),
-        patch("ai_cli.session_launch.launch._do_session_launch", session_launch),
-    ):
-        try:
-            cli()
-        except SystemExit:
-            pass
-    return session_launch
-
-
+@FLOW_BACKEND
+@pytest.mark.usefixtures("registry_backend")
 @pytest.mark.parametrize(("flags", "started"), [((), 1), (("--dry-run",), 0)])
 def test_given_a_launch_when_it_runs_then_it_starts_the_background_reconcile_unless_it_is_a_dry_run(
-    tmp_path, monkeypatch, flags, started
+    launches, flags, started
 ):
-    calls: list[bool] = []
-    monkeypatch.setattr(trigger, "start_background_reconcile", lambda: calls.append(True) or True)
-
-    session_launch = _launch(tmp_path, *flags)
-
-    assert len(calls) == started
-    assert session_launch.call_count == 1
+    reserve(launches.fleet, NAME, "claude-code")
+    code, out, err = run_cli(["ai", "c", NAME, "-p", REPO, "-b", "-D", *flags], launches.config)
+    assert code == 0, out + err
+    assert launches.reconcile.call_count == started
