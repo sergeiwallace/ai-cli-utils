@@ -204,6 +204,84 @@ def test_given_task_completion_when_in_transcript_then_launch_is_finished(source
     )
 
 
+def _stop_result(task_id):
+    return {
+        "type": "user",
+        "toolUseResult": {
+            "message": f"Successfully stopped task: {task_id} (sleep 300)",
+            "task_id": task_id,
+            "task_type": "local_bash",
+            "command": "sleep 300",
+        },
+    }
+
+
+def _notification(body):
+    return {"type": "user", "message": {"content": f"<task-notification>{body}</task-notification>"}}
+
+
+_EXPIRY = "<event>[Monitor expired after 30m with no events delivered. Re-arm it if you still need the watch.]</event>"
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        pytest.param(_stop_result("task-1"), id="taskstop-result"),
+        pytest.param(_notification(f"<task-id>task-1</task-id><summary>Monitor event</summary>{_EXPIRY}"), id="expiry"),
+        pytest.param(
+            _notification("<task-id>task-1</task-id><status>stopped</status><summary>Task was stopped</summary>"),
+            id="stopped",
+        ),
+        pytest.param(
+            _notification(
+                "<task-id>task-0</task-id><task-id>task-1</task-id><task-id>__orphan_summary__:shell</task-id>"
+                "<status>stopped</status><summary>2 background shell command tasks didn't finish</summary>"
+            ),
+            id="orphan-summary",
+        ),
+    ],
+)
+def test_given_a_stopped_or_expired_launch_when_idle_checked_then_no_pending_work(ending):
+    rows = [
+        {"type": "user", "toolUseResult": {"backgroundTaskId": "task-1"}},
+        ending,
+        {"type": "system", "subtype": "turn_duration", "pendingBackgroundAgentCount": 0},
+    ]
+    restart.idle_gate(
+        {"status": "idle", "statusUpdatedAt": (time.time() - 1000) * 1000}, rows, config.read_restart_config({})
+    )
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        pytest.param(_stop_result("task-2"), id="stop-of-another-id"),
+        pytest.param(
+            _notification("<task-id>task-1</task-id><summary>Monitor event</summary><event>STANDBY</event>"),
+            id="ordinary-monitor-event",
+        ),
+        pytest.param(
+            {"type": "user", "message": {"content": "Successfully stopped task: task-1 (sleep 300)"}},
+            id="stop-text-in-prose",
+        ),
+        pytest.param(
+            _notification(f"<task-id>task-2</task-id><summary>Monitor event</summary>{_EXPIRY}"),
+            id="expiry-of-another-id",
+        ),
+    ],
+)
+def test_given_an_ending_for_something_else_when_idle_checked_then_the_launch_stays_pending(ending):
+    rows = [
+        {"type": "user", "toolUseResult": {"backgroundTaskId": "task-1"}},
+        ending,
+        {"type": "system", "subtype": "turn_duration", "pendingBackgroundAgentCount": 0},
+    ]
+    with pytest.raises(restart.Refusal, match="background-work"):
+        restart.idle_gate(
+            {"status": "idle", "statusUpdatedAt": (time.time() - 1000) * 1000}, rows, config.read_restart_config({})
+        )
+
+
 @pytest.fixture
 def mcp_tree(tmp_path, monkeypatch):
     home = tmp_path / "home"
