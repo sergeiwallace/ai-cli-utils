@@ -144,6 +144,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai tunnel start`](#ai-tunnel-start) | Start an SSH tunnel |
 | [`ai tunnel status`](#ai-tunnel-status) | Show running SSH tunnels |
 | [`ai tunnel stop`](#ai-tunnel-stop) | Stop an SSH tunnel |
+| [`ai unretire-identity`](#ai-unretire-identity) | Restore a retired session name on its owning machine. |
 | [`ai update`](#ai-update) | Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade |
 | [`ai upgrade`](#ai-upgrade) | Upgrade a PyPI install (uv tool upgrade); local clone: ai update |
 | [`ai watch-vpn`](#ai-watch-vpn) | Run the VPN watch daemon |
@@ -2385,6 +2386,23 @@ Arguments:
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai unretire-identity
+
+```text
+ai unretire-identity [OPTIONS] NAME
+```
+
+Restore a retired session name on its owning machine. The name stays held. Launch the session manually after restoring it. A live process or fresh heartbeat blocks restoration.
+
+Arguments:
+
+- `NAME`
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-d` | `--dry-run` |  | Preview restoration using the local registry without writing. |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai update

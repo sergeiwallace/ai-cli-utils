@@ -1822,3 +1822,42 @@ def retire_identity_command(name):
     except (RetireError, OSError, RuntimeError, ValueError, psutil.Error, portalocker.exceptions.LockException) as exc:
         raise click.ClickException(str(exc)) from exc
     output.raw(Untagged.RETIRE_IDENTITY, f"{'retired' if retired else 'already retired'}: {name}")
+
+
+@click.command(
+    "unretire-identity",
+    help=(
+        "Restore a retired session name on its owning machine. "
+        "The name stays held. Launch the session manually after restoring it. "
+        "A live process or fresh heartbeat blocks restoration."
+    ),
+)
+@click.argument("name")
+@click.option("-d", "--dry-run", is_flag=True, help="Preview restoration using the local registry without writing.")
+def unretire_identity_command(name, dry_run):
+    import psutil
+
+    from .session_retire import RetireError, unretire_identity
+
+    try:
+        restored = unretire_identity(name, dry_run=dry_run)
+    except (RetireError, OSError, RuntimeError, ValueError, psutil.Error, portalocker.exceptions.LockException) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if restored is None:
+        output.emit(output.Tag.SESSIONS, "restore", f"not retired: {name}")
+    elif dry_run:
+        output.emit(output.Tag.SESSIONS, "restore", f"would restore: {name} to a normal held name")
+    else:
+        engine, relaunch_disabled = restored
+        output.emit(output.Tag.SESSIONS, "restore", f"restored: {name}")
+        if relaunch_disabled:
+            output.emit(
+                output.Tag.SESSIONS,
+                "restore",
+                f"`ai {engine} {name}` relaunches the session. "
+                f"`ai sessions policy {engine}-{name} auto` re-enables automatic relaunch.",
+            )
+        else:
+            output.emit(
+                output.Tag.SESSIONS, "restore", f"`ai {engine} {name}` relaunches the session and re-enables relaunch."
+            )
