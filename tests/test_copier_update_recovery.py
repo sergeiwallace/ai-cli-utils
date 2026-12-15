@@ -910,7 +910,7 @@ def test_given_routing_names_nobody_when_a_child_is_filed_then_no_assignee_is_fo
 @pytest.mark.parametrize(
     ("returncode", "stdout", "expected"),
     [
-        (0, "route-to: kc-fw-saul@fw-lnx\n  (ai-heartbeat: ok)\n", "kc-fw-saul"),
+        (0, "route-to: repo-owner@host-1\n  (ai-heartbeat: ok)\n", "repo-owner"),
         (3, "own-it\n", None),
         (2, "", None),
     ],
