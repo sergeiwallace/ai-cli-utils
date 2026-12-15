@@ -697,3 +697,27 @@ def test_given_a_terminal_when_input_ends_at_the_question_then_it_exits_130_writ
 
     assert result == {"code": 130}
     assert fleet.tip() == before
+
+
+def test_given_an_owner_approved_name_one_edit_from_a_held_name_when_chosen_then_it_is_reserved(fleet):
+    hold(fleet, "cleo")
+    assert reg.add_name(
+        fleet.registry, "clea", added_by="t@box", reason=None, words_for=lambda _: WORDS, owner_approved=True
+    )
+
+    reservation = run(fleet, "clea", Reader())
+
+    assert reservation.name == "clea"
+    assert keep_names(fleet) == ["clea"]
+
+
+def test_given_an_owner_approved_name_already_kept_when_added_again_then_nothing_is_written(fleet):
+    reg.add_name(fleet.registry, "clea", added_by="t@box", reason=None, words_for=lambda _: WORDS, owner_approved=True)
+    before = fleet.tip()
+
+    added = reg.add_name(
+        fleet.registry, "clea", added_by="t@box", reason=None, words_for=lambda _: WORDS, owner_approved=True
+    )
+
+    assert added is False
+    assert fleet.tip() == before
