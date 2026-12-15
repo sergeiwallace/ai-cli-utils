@@ -675,10 +675,20 @@ def _cmd_cdp_start(
         pid = proc.pid
         if not _write_process_identity(pid_file, pid, port):
             exit_code = proc.poll()
+            if exit_code is None:
+                try:
+                    exit_code = proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    exit_code = None
             proc.terminate()
             detail = "could not capture CDP process identity; browser was stopped"
             if isinstance(exit_code, int):
                 detail += f" (browser exited with status {exit_code})"
+            if exit_code == 0:
+                detail += (
+                    "; it handed off to a Chrome already running on this profile, "
+                    "so stop that Chrome or start with a different profile"
+                )
             if popen_env is not None:
                 display_summary = ", ".join(
                     f"{key}={popen_env.get(key) or '<unset>'}"
