@@ -1,0 +1,1 @@
+- `ai migrate-session` now moves a registered `.worktrees/OLD` slot in another repo that holds unlanded work to `.worktrees/NEW` in that repo, relocating its virtual environment and rewriting its links, instead of keeping it and exiting 1. It is still kept and named when a process works in it or `.worktrees/NEW` already exists there.
