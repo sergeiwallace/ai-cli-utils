@@ -153,3 +153,39 @@ def test_given_register_command_when_codex_session_start_confirms_then_it_runs_i
     # The fake client is the engine; a register program finds it among its ancestors.
     assert process.pid in call["ancestors"]
     assert psutil.Process(process.pid).is_running()
+
+
+def test_given_failed_registration_when_later_turn_arrives_then_registration_retries(tmp_path, monkeypatch, capsys):
+    log = _configure(tmp_path, ["register", "--client", "{client}"], mode="fail")
+    assert _confirm_agy(tmp_path, monkeypatch) == 0
+    assert len(_calls(log)) == 1
+    _configure(tmp_path, ["register", "--client", "{client}"], mode="ok")
+    event = {
+        "hookEventName": "PreInvocation",
+        "invocationNum": 1,
+        "conversationId": CONV_1,
+        "cwd": str(tmp_path / "wt"),
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+    assert agy_session.confirm_from_environment([]) == 0
+    assert len(_calls(log)) == 2
+
+
+def test_given_other_conversation_or_stale_token_when_later_turn_arrives_then_registration_is_not_refreshed(
+    tmp_path, monkeypatch, capsys
+):
+    log = _configure(tmp_path, ["register", "--client", "{client}"])
+    assert _confirm_agy(tmp_path, monkeypatch) == 0
+    event = {
+        "hookEventName": "PreInvocation",
+        "invocationNum": 1,
+        "conversationId": "00000000-0000-4000-8000-000000000001",
+        "cwd": str(tmp_path / "wt"),
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+    assert agy_session.confirm_from_environment([]) == 0
+    monkeypatch.setenv(agy_session.LAUNCH_TOKEN_ENV, "stale-token")
+    event["conversationId"] = CONV_1
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+    assert agy_session.confirm_from_environment([]) == 0
+    assert len(_calls(log)) == 1
