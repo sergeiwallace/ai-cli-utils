@@ -834,8 +834,7 @@ def _inactive_identity_records(name: str, variants: list[str]) -> dict[str, dict
         if row.get("kind") == "local" and _names_old_session(row, variants)
     ]
     probes = {row["name"]: row for row in records}
-    for key in dict.fromkeys([*variants, *probes]):
-        row = probes.get(key, {"name": key})
+    for key, row in probes.items():
         if _identity_supervisor_alive(row) or session_reconcile._process_alive(row) is not False:
             raise RetireError(f"{key} may still be running; stop it first")
     return probes
