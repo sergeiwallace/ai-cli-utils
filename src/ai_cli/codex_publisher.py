@@ -56,6 +56,7 @@ HEARTBEAT_SECONDS = 30
 """The session heartbeat's interval; the monitor ticks at it, or at refresh_seconds when shorter."""
 NOTICE = "Codex notifications are unavailable for this session"
 _POLL_SECONDS = 0.2
+_ENROLL_POLL_SECONDS = 1.0
 _RETRY_DELAYS = (1, 2, 4)
 _PENDING_REASONS = {
     "begin": ("registry-busy",),
@@ -600,7 +601,7 @@ def monitor(tmux_session: str, wrapper_pid: int, launch_id: str) -> int:
     request = {"schemaVersion": SCHEMA_VERSION, "recordId": handoff["recordId"], "enginePid": engine_pid}
     tick = min(HEARTBEAT_SECONDS, settings.refresh_seconds)
     started = time.monotonic()
-    enroll_tick = min(tick, settings.enroll_window_seconds / 2)
+    enroll_tick = min(tick, settings.enroll_window_seconds / 2, _ENROLL_POLL_SECONDS)
     next_tick = started + enroll_tick
     enrolled = False
     last_refresh = started
