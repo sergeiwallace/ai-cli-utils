@@ -410,6 +410,7 @@ after changing a command's help, never edit it by hand.
 | [`ai tunnel start`](docs/reference/cli.md#ai-tunnel-start) | Start an SSH tunnel |
 | [`ai tunnel status`](docs/reference/cli.md#ai-tunnel-status) | Show running SSH tunnels |
 | [`ai tunnel stop`](docs/reference/cli.md#ai-tunnel-stop) | Stop an SSH tunnel |
+| [`ai unretire-identity`](docs/reference/cli.md#ai-unretire-identity) | Restore a retired session name on its owning machine. |
 | [`ai update`](docs/reference/cli.md#ai-update) | Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade |
 | [`ai upgrade`](docs/reference/cli.md#ai-upgrade) | Upgrade a PyPI install (uv tool upgrade); local clone: ai update |
 | [`ai watch-vpn`](docs/reference/cli.md#ai-watch-vpn) | Run the VPN watch daemon |
