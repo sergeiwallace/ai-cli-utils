@@ -41,6 +41,7 @@ import portalocker
 
 from . import output, session_model, slot_writer_recovery, tmux_binary
 from .atomic_file import replace_file, write_private
+from .launch_permissions import SESSION_NAME_ENV as SESSION_NAME_ENV
 from .output import Untagged
 from .process_probe import normalize_proc_start, probe_for
 from .session_clients import PRESENT, Codex
@@ -52,7 +53,6 @@ HOOK_COMMAND = "ai internal codex-session-confirm"
 HOOK_DECLARATION = 'hooks.SessionStart=[{hooks=[{type="command",command=' + json.dumps(HOOK_COMMAND) + "}]}]"
 SLOT_RECORD_ENV = "AI_CLI_CODEX_SLOT_RECORD"
 LAUNCH_TOKEN_ENV = "AI_CLI_CODEX_LAUNCH_TOKEN"
-SESSION_NAME_ENV = "AI_SESSION_NAME"
 PROMPT_FILE_ENV = "AI_CLI_CODEX_PROMPT_FILE"
 PUBLISHER_ENV = "AI_CLI_CODEX_PUBLISHER"
 """``<wrapper pid>:<launch id>``, exported by a session script built with a notification publisher."""
@@ -859,7 +859,7 @@ def _codex_launch_model_flags(session_name: str, extra_args: list[str]) -> list[
 
 
 def main(argv: list[str] | None = None) -> int:
-    from .launch_permissions import codex_permission_config, codex_permission_flags
+    from .launch_permissions import codex_permission_config, codex_permission_flags, codex_workspace_config
 
     raw = list(sys.argv[1:] if argv is None else argv)
     with slot_writer_recovery.trampoline_launch_log() as close_launch_log:
@@ -896,6 +896,12 @@ def main(argv: list[str] | None = None) -> int:
             version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=False, timeout=10)
             match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", version.stdout) if version.returncode == 0 else None
             session_name = os.environ.get(SESSION_NAME_ENV, "").strip() or None
+            perm_flags = codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
+            workspace = (
+                codex_workspace_config(Path(args[2]), session_name)
+                if args[0] == "launch" and sandbox and perm_flags
+                else []
+            )
             target, config, record, token = prepare(
                 Path(args[1]),
                 Path(args[2]),
@@ -918,12 +924,12 @@ def main(argv: list[str] | None = None) -> int:
                 except ControlBridgeUnavailableError as exc:
                     raise IdentityError(str(exc)) from exc
                 attached = _publisher_attach(
-                    args[3], config, codex_permission_config(sandbox=sandbox, extra_args=extra_args)
+                    args[3], config, [*codex_permission_config(sandbox=sandbox, extra_args=extra_args), *workspace]
                 )
                 own = attached or exclusive_process_flags()
-                perm_flags = [] if attached else codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
+                local_permissions = [] if attached else [*perm_flags, *workspace]
                 model_flags = _codex_launch_model_flags(session_name or args[3], extra_args)
-                command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *perm_flags, *model_flags]
+                command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *local_permissions, *model_flags]
                 command.extend(["resume", *own, target] if target != "new" else own)
                 command.extend(extra_args)
                 prompt = _take_prompt()

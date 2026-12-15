@@ -18,8 +18,10 @@ Precedence (highest to lowest):
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import config as _config
 
@@ -38,6 +40,7 @@ CLAUDE_UNLOCKED_FLAG = "--dangerously-skip-permissions"
 CLAUDE_UNLOCKED_SETTINGS = ("--settings", '{"permissions":{"defaultMode":"bypassPermissions"}}')
 CODEX_UNLOCKED_FLAGS = ("--dangerously-bypass-approvals-and-sandbox",)
 CODEX_SANDBOX_FLAGS = ("--sandbox", "workspace-write")
+SESSION_NAME_ENV = "AI_SESSION_NAME"
 AGY_SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions"
 
 _UNSET = object()
@@ -522,6 +525,30 @@ def codex_permission_config(*, sandbox: bool, extra_args: Sequence[str] = ()) ->
     if sandbox:
         return ["-c", 'sandbox_mode="workspace-write"']
     return ["-c", 'approval_policy="never"', "-c", 'sandbox_mode="danger-full-access"']
+
+
+def codex_workspace_config(worktree: Path, session_name: str | None) -> list[str]:
+    """Render the configured workspace policy for either the TUI or its app-server."""
+    roots = _config.read_codex_sandbox_roots(_config.load_config(read_only=True))
+    if roots is None:
+        return []
+    writable = list(dict.fromkeys(path.resolve() for path in [worktree, *roots]))
+    home = Path.home().resolve()
+    if any(path == Path(path.anchor) or home.is_relative_to(path) for path in writable):
+        raise LaunchPermissionError("Codex sandbox writable paths must exclude home and its ancestors")
+    paths = json.dumps([str(path) for path in writable], ensure_ascii=False)
+    overrides = [
+        "-c",
+        f"sandbox_workspace_write.writable_roots={paths}",
+        "-c",
+        "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+        "-c",
+        "sandbox_workspace_write.exclude_slash_tmp=true",
+    ]
+    if session_name:
+        name = json.dumps(session_name, ensure_ascii=False)
+        overrides.extend(["-c", f"shell_environment_policy.set.{SESSION_NAME_ENV}={name}"])
+    return overrides
 
 
 def remote_permission_args(
