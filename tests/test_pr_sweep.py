@@ -108,3 +108,20 @@ def test_given_gh_output_when_listing_then_each_pr_is_parsed(monkeypatch):
 
     assert (item.repo, item.number, item.is_draft) == ("ai-core", 7, True)
     assert item.created_at == datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
+
+
+def test_given_the_pr_sweep_command_when_run_with_no_notify_then_it_prints_and_sends_nothing(monkeypatch):
+    from click.testing import CliRunner
+
+    from ai_cli.main import cmd_pr_sweep
+
+    calls = []
+    monkeypatch.setattr(pr_sweep, "list_open_pull_requests", lambda owner: [_pr("a", 1, 30)])
+    monkeypatch.setattr(pr_sweep, "route_repo", lambda repo: "o@h")
+    monkeypatch.setattr(pr_sweep, "_send", lambda *args: calls.append(args))
+
+    result = CliRunner().invoke(cmd_pr_sweep, ["--no-notify", "--owner", "org"])
+
+    assert result.exit_code == 0
+    assert "o@h\t" in result.output and "https://x/a/1" in result.output
+    assert calls == []

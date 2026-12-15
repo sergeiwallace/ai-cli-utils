@@ -100,9 +100,10 @@ def sweep(
     *,
     now: datetime,
     min_age_hours: int = DEFAULT_MIN_AGE_HOURS,
-    route=route_repo,
+    route=None,
 ) -> list[SweepRow]:
     """The PRs open for at least ``min_age_hours``, oldest first, each with its repo's owner."""
+    route = route or route_repo
     cutoff = now - timedelta(hours=min_age_hours)
     owners: dict[str, str | None] = {}
     rows = []
