@@ -215,17 +215,124 @@ def _registry_issue_store(root: Path) -> tuple[Path, str | None] | None:
     return store_repo, prefix.strip() if isinstance(prefix, str) and prefix.strip() else None
 
 
-def _create_with_bd_new(repo: Path, store_prefix: str | None, title: str, body_path: Path) -> str:
+def _routed_owner(repo_name: str) -> str | None:
+    """The session ``fleet-liveness route --repo`` names for ``repo_name``, or ``None`` when it names none."""
+    try:
+        routed = subprocess.run(
+            ["fleet-liveness", "route", "--repo", repo_name],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if routed.returncode != 0:
+        return None
+    match = re.search(r"^route-to:\s*([^\s@]+)@\S+", routed.stdout, re.MULTILINE)
+    return match.group(1) if match else None
+
+
+def _create_with_bd_new(
+    repo: Path,
+    store_prefix: str | None,
+    title: str,
+    body_path: Path,
+    *,
+    assignee: str | None = None,
+    parent: str | None = None,
+    issue_type: str = "bug",
+) -> str:
     # The supported creator is user-installed; pathlib keeps its location portable.
     command = [str(Path.home() / ".claude" / "bin" / "bd-new"), "--repo", str(repo)]
     if store_prefix:
         command += ["--store", store_prefix]
-    command += ["--title", title, "--body-file", str(body_path), "--type", "bug", "--priority", "1"]
+    command += ["--title", title, "--body-file", str(body_path), "--type", issue_type, "--priority", "1"]
+    if assignee:
+        command += ["--assignee", assignee]
+    if parent:
+        command += ["--parent", parent]
     env = {k: v for k, v in os.environ.items() if k not in ("BEADS_DIR", "BEADS_DB")}
     created = subprocess.run(command, cwd=repo, capture_output=True, text=True, env=env, timeout=120, check=False)
     if created.returncode != 0:
         raise RuntimeError(_tracker_failure("could not create the repository recovery issue with bd-new", created))
     return created.stdout.strip()
+
+
+def _template_store(root: Path) -> Path | None:
+    """The template's checkout beside ``root`` when it keeps a Beads store, else ``None``.
+
+    ``root``'s ``.copier-answers.yml`` names the template by ``_src_path``; its last path segment names the
+    sibling checkout.
+    """
+    answers = root / ".copier-answers.yml"
+    try:
+        text = answers.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(r"^_src_path:\s*['\"]?([^'\"\n]+?)['\"]?\s*$", text, re.MULTILINE)
+    if match is None:
+        return None
+    name = Path(match.group(1).removesuffix(".git")).name
+    store = root.parent / name
+    return store if name and (store / ".beads").exists() and store.resolve() != root.resolve() else None
+
+
+def _open_issue_id(store: Path, marker: str) -> str | None:
+    """The id of the open issue in ``store`` whose title carries ``marker``."""
+    import json
+
+    from .session_migrate import _bd
+
+    listed = _bd(store, "list", "--all", "--json", "--limit", "0")
+    if listed.returncode != 0:
+        raise RuntimeError(_tracker_failure("could not search the template issue store", listed))
+    try:
+        rows = json.loads(listed.stdout)
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError("template issue search returned invalid JSON") from exc
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise RuntimeError("template issue search returned no issue list")
+    for row in rows:
+        if marker in str(row.get("title", "")) and row.get("status") not in ("closed", "tombstone") and row.get("id"):
+            return str(row["id"])
+    return None
+
+
+def _file_under_epic(root: Path, store: Path, template_commit: str, title: str, body: bytes) -> str:
+    """File the failure as a child of the one epic for ``template_commit`` in the template's store.
+
+    The epic is created by the first failing repository for that commit; a later one adds a child, or a comment on
+    its own open child. The child is assigned to the session that owns ``root``, or to the filer when routing names
+    none.
+    """
+    from .session_migrate import _bd
+
+    short = template_commit[:12]
+    epic_marker = f"[copier-update-epic:{short}]"
+    with tempfile.TemporaryDirectory(prefix="ai-copier-recovery-") as directory:
+        body_path = Path(directory).absolute() / "body.txt"
+        body_path.write_bytes(body)
+        epic = _open_issue_id(store, epic_marker)
+        if epic is None:
+            epic_body = Path(directory).absolute() / "epic.txt"
+            epic_body.write_text(
+                f"Template commit {template_commit} broke the isolated update in at least one repository.\n"
+                "Each failing repository is a child of this epic. Find the shared cause once; each child is that "
+                "repository's re-run.\n",
+                encoding="utf-8",
+            )
+            epic = _create_with_bd_new(
+                store, None, f"{epic_marker} Template update failures", epic_body, issue_type="epic"
+            )
+        child_marker = f"[copier-update:{root.name}]"
+        child = _open_issue_id(store, child_marker)
+        if child is not None:
+            commented = _bd(store, "comments", "add", child, "--file", str(body_path))
+            if commented.returncode != 0:
+                raise RuntimeError(_tracker_failure("could not comment on the existing recovery issue", commented))
+            return child
+        return _create_with_bd_new(store, None, title, body_path, assignee=_routed_owner(root.name), parent=epic)
 
 
 def _tracker_failure(summary: str, proc: subprocess.CompletedProcess) -> str:
@@ -292,6 +399,11 @@ def _file_recovery_issue(
         tail = payload[start:].decode("utf-8", errors="ignore").encode("utf-8")
         payload = notice.format(len(payload) - len(tail)).encode("utf-8") + tail
 
+    template_commit = template_range.rpartition("..")[2]
+    epic_store = _template_store(root)
+    if epic_store is not None and template_commit:
+        return _file_under_epic(root, epic_store, template_commit, title, prefix + payload + suffix)
+
     if not (root / ".beads").exists():
         store = _registry_issue_store(root)
         if store is None:
@@ -299,7 +411,7 @@ def _file_recovery_issue(
         with tempfile.TemporaryDirectory(prefix="ai-copier-recovery-") as directory:
             body_path = Path(directory).absolute() / "body.txt"
             body_path.write_bytes(prefix + payload + suffix)
-            return _create_with_bd_new(*store, title, body_path)
+            return _create_with_bd_new(*store, title, body_path, assignee=_routed_owner(root.name))
 
     listed = _bd(root, "list", "--all", "--json", "--limit", "0")
     if listed.returncode != 0:
@@ -324,4 +436,4 @@ def _file_recovery_issue(
                 if commented.returncode != 0:
                     raise RuntimeError(_tracker_failure("could not comment on the existing recovery issue", commented))
                 return issue
-        return _create_with_bd_new(root, None, title, body_path)
+        return _create_with_bd_new(root, None, title, body_path, assignee=_routed_owner(root.name))

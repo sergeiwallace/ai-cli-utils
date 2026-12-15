@@ -18,7 +18,9 @@ Two modes:
   A missing installer, a failed install or script, or an environment directory
   that is not git-ignored fails the project before any commit. Conflicts and
   semantic failures are saved under verified ``refs/backup/`` anchors and filed
-  as repository issues before cleanup.
+  as issues before cleanup. When the template has a Beads store beside the repository, the issue is a
+  child of one epic per template commit in that store, assigned to the session
+  ``fleet-liveness route --repo`` names for the repository (the filer when it names none).
   A fleet gate on main or a worktree push refusal routes the update through a pull request.
   Other rejected pushes and failed PR attempts are anchored, filed as recovery issues,
   and cleaned up. A later run protects any leftover whose state cannot be proved disposable.
