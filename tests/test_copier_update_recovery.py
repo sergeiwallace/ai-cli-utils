@@ -372,8 +372,11 @@ def test_given_repeat_conflicts_when_entry_runs_then_existing_issue_is_commented
         assert args[:3] == ("comments", "add", "issue-1")
         assert args[3] == "--file"
         body = Path(args[4]).read_text(encoding="utf-8")
-        assert body.startswith(copier_recovery._COMMENT_NOTE)
-        assert "refs/backup/" not in body and "message.txt" not in body
+        lines = body.splitlines()
+        assert lines[0].startswith("Backup ref: refs/backup/")
+        assert lines[1] == "Conflicted paths: 1"
+        assert lines[2].startswith("Restore: git worktree add <dir> refs/backup/")
+        assert "message.txt" not in body
         comments.append({"text": body})
         return subprocess.CompletedProcess(args, 0, "", "")
 
@@ -426,16 +429,17 @@ def recovery_store(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("paths", "template_range", "new_comment"),
+    ("anchor", "paths", "template_range", "new_comment"),
     [
-        (["two.txt", "one.txt"], "1234567..abcdef1", False),
-        (["one.txt", "three.txt"], "1234567..abcdef1", True),
-        (["one.txt", "two.txt"], "1234567..abcdef2", True),
+        ("refs/backup/2026-01-01/copier-update/myproject-abcdef1", ["two.txt", "one.txt"], "1234567..abcdef1", False),
+        ("refs/backup/2026-01-02/copier-update/myproject-abcdef1", ["two.txt", "one.txt"], "1234567..abcdef1", True),
+        ("refs/backup/2026-01-01/copier-update/myproject-abcdef1", ["one.txt", "three.txt"], "1234567..abcdef1", True),
+        ("refs/backup/2026-01-01/copier-update/myproject-abcdef1", ["one.txt", "two.txt"], "1234567..abcdef2", True),
     ],
-    ids=["same-set-new-anchor", "changed-paths", "changed-range"],
+    ids=["same-state", "changed-anchor", "changed-paths", "changed-range"],
 )
 def test_given_legacy_conflict_comment_when_filing_then_only_new_conflicts_are_added(
-    recovery_store, paths, template_range, new_comment
+    recovery_store, anchor, paths, template_range, new_comment
 ):
     root, comments = recovery_store
     old_comment = (
@@ -445,14 +449,16 @@ def test_given_legacy_conflict_comment_when_filing_then_only_new_conflicts_are_a
         "Restore the backup in a separate worktree to resolve and validate the template update."
     )
     comments.extend([{"text": old_comment}, {"text": "Will investigate."}])
-    anchor = "refs/backup/2026-01-02/copier-update/myproject-abcdef2"
     assert copier_recovery._file_recovery_issue(root, anchor, paths, template_range) == "issue-1"
     assert len(comments) == 2 + new_comment
     if new_comment:
         body = comments[-1]["text"]
-        assert body.startswith(copier_recovery._COMMENT_NOTE)
-        assert "Conflict fingerprint: " in body
-        assert anchor not in body and not any(path in body for path in paths)
+        lines = body.splitlines()
+        assert lines[0] == f"Backup ref: {anchor}"
+        assert lines[1] == f"Conflicted paths: {len(set(paths))}"
+        assert lines[2] == f"Restore: git worktree add <dir> {anchor}"
+        assert lines[3].startswith("Conflict fingerprint: ")
+        assert not any(path in body for path in paths)
 
 
 def test_given_oversized_conflict_paths_when_filing_again_then_short_comment_still_deduplicates(
@@ -470,7 +476,7 @@ def test_given_oversized_conflict_paths_when_filing_again_then_short_comment_sti
     for comment in comments:
         body = comment["text"]
         assert len(body.encode()) < 512
-        assert body.startswith(copier_recovery._COMMENT_NOTE)
+        assert body.startswith(f"Backup ref: {anchor}\n")
         assert "tail.txt" not in body
 
 
@@ -906,9 +912,13 @@ class _FakeTracker:
 
     def bd(self, store, *args):
         if args[:2] == ("list", "--all"):
-            return subprocess.CompletedProcess(args, 0, stdout=__import__("json").dumps(self.issues), stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(self.issues), stderr="")
+        if len(args) == 3 and args[0] == "comments" and args[2] == "--json":
+            rows = [{"text": body} for issue_id, body in self.comments if issue_id == args[1]]
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(rows), stderr="")
         assert args[:2] == ("comments", "add")
-        self.comments.append(args[2])
+        body = Path(args[4]).read_text(encoding="utf-8") if len(args) > 4 else ""
+        self.comments.append((args[2], body))
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     def bd_new(self, command):
