@@ -257,6 +257,8 @@ def _prepare_chief_launch(
             )
             sys.exit(1)
         if not _firstmate.tmux_panes_all_dead(target):
+            if named or not registered:
+                _session_identity._check_launch_title(engine, agent, naming_prefix, _launch_reporter.active())
             if dry_run:
                 _out.emit(
                     Tag.PLAN,

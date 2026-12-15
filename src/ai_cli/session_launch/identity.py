@@ -6,7 +6,7 @@ import os
 import shlex
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NoReturn, TypeVar
 
@@ -168,6 +168,7 @@ def _resolve_session_identity(
             onward = moved_on(old, repo_root, state) if old in retired_names else None
             if onward is not None:
                 title = onward[0]
+                _check_launch_title(engine, title, naming_prefix, reporter)
                 reporter.phase("session").outcome(f"{old} migrated to {title}")
                 prefix, _, slot = title.rpartition("-")
                 existing = _session._resolve_explicit_tmux_slot(engine, prefix, slot) if use_tmux else None
@@ -189,7 +190,9 @@ def _resolve_session_identity(
             if (repo_root / ".worktrees" / title).is_dir() and any(
                 recorded_repo == repo_root for _, recorded_repo in recorded_pairs(title, state)
             ):
+                _check_launch_title(engine, title, naming_prefix, reporter)
                 return name, title
+        _check_launch_title(engine, target[1], naming_prefix, reporter)
         return target
 
     def slot_held(slot: str) -> bool:
@@ -279,15 +282,29 @@ def _resolve_session_identity(
             "to pick from: update that repository's checkout, then retry.",
             1,
         )
-    with reporter.phase("session", "reading the name registry") as read_phase:
-        name_set = _names.known_names(registry)
-        read_phase.outcome(f"name registry read, {len(name_set)} names")
+    snapshot = None
+    if clean and not _session._is_explicit_slot(clean) and not naming.custom:
+        snapshot = _read_launch_registry(registry, reporter)
+    name_set = _names.known_names(registry)
+    if snapshot is not None:
+        name_set |= snapshot.available
+        name_set |= {
+            token for token, row in snapshot.rows.items() if isinstance(row, dict) and row.get("kind") != "label"
+        }
     positional = session_title.classify_positional(clean, name_set)
+    if snapshot is not None and positional.kind == "label":
+        token = clean.rsplit("-", 1)[-1]
+        row = snapshot.rows.get(token)
+        title = _session_naming.launch_title(name)
+        stored_title = row.get("title") if isinstance(row, dict) else None
+        if stored_title == title or (not snapshot.fetched and title.startswith(f"{naming_prefix}-")):
+            positional = session_title.Positional("title", clean, token)
     if positional.kind == "title" and not naming.custom:
         return _reattach_title(
             engine,
             naming_prefix,
             positional,
+            snapshot,
             registry,
             host,
             repo_alias=repo_alias,
@@ -297,9 +314,11 @@ def _resolve_session_identity(
             firstmate=firstmate,
             dry_run=dry_run,
         )
+    if is_remote and name.startswith(f"{engine}-") and snapshot is not None:
+        title = _session._session_slot_name(engine, name)
+        _check_reserved_client(snapshot, clean.rsplit("-", 1)[-1], engine, repo_alias.lower(), host, reporter)
+        return name, title
 
-    if not dry_run:
-        name_commands.publish_pending(registry)
     if positional.kind == "slot" and not naming.custom:
         if not is_remote and not slot_held(clean):
             _naming_exit(
@@ -340,6 +359,7 @@ def _resolve_session_identity(
                 use_tmux=use_tmux,
                 dry_run=dry_run,
                 reporter=reporter,
+                snapshot=snapshot,
             )
         if kind == session_title.CUSTOM:
             return _reserve_custom_title(
@@ -353,6 +373,8 @@ def _resolve_session_identity(
                 reserved_names=reserved_names,
                 allow_name=naming.allow_name,
             )
+        if not dry_run:
+            name_commands.publish_pending(registry)
         return _reserve_picked_title(
             engine,
             slot,
@@ -390,7 +412,11 @@ def _title_held_here(
     row = snapshot.rows.get(positional.name) or {}
     here = _session_naming.machine_identity(host)
     candidates = (
-        (candidate for candidate in snapshot.rows.values() if candidate.get("name") == positional.name)
+        (
+            candidate
+            for candidate in snapshot.rows.values()
+            if isinstance(candidate, dict) and candidate.get("name") == positional.name
+        )
         if chief_slots
         else (row,)
     )
@@ -410,7 +436,7 @@ def _title_held_here(
     return None
 
 
-def _held_title(naming_prefix: str, clean: str, *, firstmate: bool):
+def _held_title(engine: str, naming_prefix: str, clean: str, reporter: LaunchReporter, *, firstmate: bool):
     """``(title this machine holds for clean, positional)``; the title is None when no row here holds it.
 
     Raises :class:`ai_cli.name_registry.RegistryError` when the registry cannot be read:
@@ -419,17 +445,26 @@ def _held_title(naming_prefix: str, clean: str, *, firstmate: bool):
     from .. import name_registry as _names
     from .. import session_title
 
-    registry = _names.discover().registry
-    if registry is None:
+    if _session._is_explicit_slot(clean):
         return None, None
-    try:
-        snapshot = registry.snapshot()
-    except _names.RegistryUnreachableError:
-        snapshot = registry.snapshot(fetch=False)
-    positional = session_title.classify_positional(clean, _names.known_names(registry))
-    if positional.kind != "title" or positional.name is None:
-        return None, positional
+    discovery = _names.discover()
+    registry = discovery.registry
+    if registry is None:
+        _naming_exit(reporter, f"cannot establish ownership of {clean}: {discovery.reason}", 2)
     host = _session_naming.host_id()
+    snapshot = _read_launch_registry(registry, reporter)
+    positional = session_title.classify_positional(clean, _names.known_names(registry))
+    token = clean.rsplit("-", 1)[-1]
+    if snapshot.fetched and token not in snapshot.rows and positional.kind != "title":
+        return None, positional
+    row = _check_reserved_client(snapshot, token, engine, "", host, reporter)
+    if row and row.get("kind") == "label":
+        title = _session_naming.compose_session_name(naming_prefix, clean)
+        if row["title"] == title and _session_naming.machine_identity(host).holds(row):
+            return title, positional
+    positional = session_title.Positional("title", clean, token)
+    if row is not None:
+        snapshot = replace(snapshot, rows={**snapshot.rows, token: row})
     chief_slots = _firstmate.named_slot_spellings(positional.value, positional.name) if firstmate else ()
     return _title_held_here(snapshot, naming_prefix, positional, host, chief_slots=chief_slots), positional
 
@@ -620,12 +655,13 @@ def _resolve_resume_target(
                 refusal = _agy_once._verify_live_agy_tmux_session(session)
                 if refusal:
                     _naming_exit(reporter, refusal, 1)
+            _check_launch_title(engine, session, naming_prefix, reporter)
             return _ResumeTarget(session=session)
     wanted = _session_naming.compose_session_name(naming_prefix, clean) if clean else f"{prefix}*"
     positional = None
     if clean:
         try:
-            held, positional = _held_title(naming_prefix, clean, firstmate=firstmate)
+            held, positional = _held_title(engine, naming_prefix, clean, reporter, firstmate=firstmate)
         except _names.RegistryError as exc:
             _naming_exit(
                 reporter,
@@ -655,6 +691,8 @@ def _resolve_resume_target(
         for candidate in candidates:
             found = _session_evidence(engine, repo_root, candidate or "")
             if found:
+                if not held or found != held:
+                    _check_launch_title(engine, found, naming_prefix, reporter)
                 return _ResumeTarget(title=found)
     host = _session_naming.host_id()
     pool = _resumable_titles(engine, (naming_prefix, legacy_prefix) if legacy_prefix else (naming_prefix,), repo_root)
@@ -726,38 +764,58 @@ def _fetch_name_registry(registry, reporter: LaunchReporter | None):
     return _registry_step(reporter, "fetching the name registry", "name registry fetched", registry.snapshot)
 
 
+def _read_launch_registry(registry, reporter: LaunchReporter):
+    from .. import name_registry as _names
+
+    try:
+        try:
+            return _fetch_name_registry(registry, reporter)
+        except _names.RegistryUnreachableError:
+            return registry.snapshot(fetch=False)
+    except (_names.RegistryError, ValueError) as exc:
+        reason = str(exc) if isinstance(exc, _names.RegistryError) else "invalid registry data"
+        _naming_exit(reporter, f"cannot establish session name ownership: {reason}", 2)
+
+
 def _check_reserved_client(
-    snapshot, name: str, engine: str, repo_alias: str, here: _session_naming.MachineIdentity, reporter: LaunchReporter
-) -> None:
+    snapshot, name: str, engine: str, repo_alias: str, host: str, reporter: LaunchReporter, *, claim: bool = False
+):
+    from .. import name_registry as _names
     from .. import session_title
 
-    row = snapshot.rows.get(name)
-    if not row or not (owner := row.get("client")):
-        return
-    client = session_title.CLIENTS.get(engine, engine)
+    try:
+        return _names.check_reserved_client(
+            snapshot, name, session_title.CLIENTS[engine], host, repo_alias, claim=claim
+        )
+    except _names.HandChosenRefusedError as exc:
+        _naming_exit(reporter, str(exc), 2)
 
-    def held_here(candidate: dict) -> bool:
-        return here.holds(candidate) and candidate.get("repo_alias") == repo_alias
 
-    if owner == client or not held_here(row):
-        return
-    alternatives = sorted(
-        candidate["name"]
-        for candidate in snapshot.rows.values()
-        if candidate.get("name") and candidate.get("client") == client and held_here(candidate)
-    )
-    available = (
-        f"Names reserved for {client}: {', '.join(alternatives)}."
-        if alternatives
-        else f"No names are reserved for {client} in this repository on this host."
-    )
-    _naming_exit(reporter, f"{name} is reserved for {owner}. {available}", 2)
+def _check_launch_title(engine: str, title: str, naming_prefix: str, reporter: LaunchReporter) -> None:
+    """Verify a resolved existing title before attaching or launching it."""
+    clean = _session._slot_name(title, naming_prefix)
+    if clean and not _session._is_explicit_slot(clean):
+        _check_launch_name(engine, clean.rsplit("-", 1)[-1], reporter)
+
+
+def _check_launch_name(engine: str, name: str, reporter: LaunchReporter, *, claim: bool = False) -> None:
+    from .. import name_registry as _names
+
+    try:
+        discovery = _names.discover()
+    except _names.RegistryError as exc:
+        _naming_exit(reporter, f"cannot establish ownership of {name}: {exc}", 2)
+    if discovery.registry is None:
+        _naming_exit(reporter, f"cannot establish ownership of {name}: {discovery.reason}", 2)
+    snapshot = _read_launch_registry(discovery.registry, reporter)
+    _check_reserved_client(snapshot, name, engine, "", _session_naming.host_id(), reporter, claim=claim)
 
 
 def _reattach_title(
     engine: str,
     naming_prefix: str,
     positional,
+    snapshot,
     registry,
     host: str,
     *,
@@ -779,16 +837,12 @@ def _reattach_title(
     from .. import name_registry as _names
 
     here = _session_naming.machine_identity(host)
-    snapshot = None
-    if registry is not None:
-        try:
-            snapshot = _fetch_name_registry(registry, reporter)
-        except _names.RegistryUnreachableError:
-            snapshot = registry.snapshot(fetch=False)
-        _check_reserved_client(snapshot, positional.name, engine, repo_alias.lower(), here, reporter)
-        if not dry_run and _names.read_spool():
+    row = None
+    if positional.name in snapshot.rows or not snapshot.fetched:
+        row = _check_reserved_client(snapshot, positional.name, engine, repo_alias.lower(), host, reporter)
+        if not dry_run and snapshot.fetched and _names.read_spool():
             name_commands.publish_pending(registry)
-            snapshot = registry.snapshot(fetch=False)
+        snapshot = replace(snapshot, rows={**snapshot.rows, positional.name: row})
 
     def existing_slot(slot: str) -> tuple[str, str] | None:
         if use_tmux:
@@ -797,12 +851,10 @@ def _reattach_title(
 
     chief_slots = _firstmate.named_slot_spellings(positional.value, positional.name) if firstmate else ()
     slots = chief_slots or (positional.value,)
-    for slot in slots:
-        if existing := existing_slot(slot):
-            return existing
-    if snapshot is None:
-        _naming_exit(reporter, f"no session on {host} is named {positional.value}", 2)
-    row = snapshot.rows.get(positional.name)
+    if row is not None:
+        for slot in slots:
+            if existing := existing_slot(slot):
+                return existing
     held_title = _title_held_here(snapshot, naming_prefix, positional, host, chief_slots=chief_slots)
     if held_title:
         if use_tmux:
@@ -823,7 +875,7 @@ def _reattach_title(
     held_here = [
         str(row.get("title") or "")
         for row in snapshot.rows.values()
-        if here.holds(row) and _session_naming.row_stem_is_this_repo(row, naming_prefix)
+        if isinstance(row, dict) and here.holds(row) and _session_naming.row_stem_is_this_repo(row, naming_prefix)
     ]
     pool = sorted(set(_resumable_titles(engine, (naming_prefix,), None)) | set(held_here))
     close = _closest_titles(positional.value, pool, naming_prefix)
@@ -862,18 +914,16 @@ def _closest_titles(word: str, titles: "list[str]", naming_prefix: str, limit: i
 
 
 def _reserve_label_title(
-    engine: str, slot, label: str, registry, *, is_remote: bool, use_tmux: bool, dry_run: bool, reporter
+    engine: str, slot, label: str, registry, *, is_remote: bool, use_tmux: bool, dry_run: bool, reporter, snapshot
 ) -> tuple[str, str]:
     """A drop-policy title ``{stem}-{label}``: reattach where this machine holds it, else reserve its label token."""
     from .. import name_registry as _names
 
     title = f"{slot.stem}-{label}"
     token = label.rsplit("-", 1)[-1]
-    try:
-        snapshot = _fetch_name_registry(registry, reporter)
-    except _names.RegistryUnreachableError:
-        snapshot = registry.snapshot(fetch=False)
-    row = snapshot.rows.get(token)
+    if snapshot is None:
+        snapshot = _read_launch_registry(registry, reporter)
+    row = _names.check_reserved_client(snapshot, token, slot.client, slot.machine, slot.repo_alias, claim=True)
     if row is not None:
         if (
             row.get("kind") == "label"
@@ -925,16 +975,35 @@ def _reserve_custom_title(
     try:
         snapshot = _fetch_name_registry(registry, reporter)
     except _names.RegistryUnreachableError as exc:
-        raise name_prompt.PromptExit(
-            name_prompt.EXIT_UNREACHABLE,
-            f"{value.lower()} cannot be proved free because the registry is unreachable ({exc}); "
-            "nothing was created and no spare was taken",
-        ) from exc
+        try:
+            spare = _names.check_reserved_client(
+                registry.snapshot(fetch=False), value.lower(), slot.client, slot.machine, slot.repo_alias, claim=True
+            )
+        except _names.HandChosenRefusedError as refusal:
+            if refusal.verdict != "unreachable":
+                raise
+            spare = None
+        if spare is None or spare["kind"] != "spare":
+            raise name_prompt.PromptExit(
+                name_prompt.EXIT_UNREACHABLE,
+                f"{value.lower()} cannot be proved free because the registry is unreachable ({exc}); "
+                "nothing was created and no spare was taken",
+            ) from exc
+        title = (
+            slot.title_for(value.lower())
+            if dry_run
+            else _names.take_spare(
+                registry, slot, cause=str(exc), reserved_names=reserved_names, name=value.lower()
+            ).title
+        )
+        return _session_id(engine, title, is_remote), title
+    except ValueError:
+        _naming_exit(reporter, f"cannot establish ownership of {value.lower()}: invalid registry data", 2)
     words = _names.common_words(snapshot.policy)
     if dry_run:
         verdict, reason = _names.check_hand_chosen(snapshot, value.lower(), slot, words)
         title = slot.title_for(value.lower())
-        if verdict in ("held", "rejected", "confusable", "alias", "limits"):
+        if verdict in ("held", "rejected", "confusable", "alias", "limits", "ownership", "unreachable"):
             _naming_exit(reporter, f"dry run: {reason}", 2)
         notes = {
             "unknown": "would add it to the name database"
