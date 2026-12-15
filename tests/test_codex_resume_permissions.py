@@ -6,13 +6,18 @@ policy moves to the app-server the publisher starts. A launch without a publishe
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import tomllib
+from itertools import pairwise
+from pathlib import Path
 
 import pytest
 
-from ai_cli import codex_session
+from ai_cli import codex_session, config, launch_permissions
 from ai_cli.session_launch import terminal as launch_terminal
+from ai_cli.session_launch.engine_command import _bare_engine_command
 
 UNLOCKED = "--dangerously-bypass-approvals-and-sandbox"
 REMOTE = ["--remote", "unix:///run/session-1.sock"]
@@ -92,3 +97,56 @@ def test_given_publisher_attach_when_launching_a_fresh_thread_then_no_resume_and
     command, _ = launched(attach=REMOTE, thread="new")
 
     assert "resume" not in command and UNLOCKED not in command
+
+
+@pytest.mark.parametrize("route", ["standalone", "publisher", "bare"])
+def test_given_configured_sandbox_when_launching_then_only_scoped_roots_and_session_identity_are_passed(
+    launched, monkeypatch, tmp_path, route
+):
+    config_path = Path(config.config_file_text())
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("AI_SESSION_NAME", "test-session")
+    worktree = tmp_path / "r"
+    worktree.mkdir()
+    roots = [
+        Path.home() / ".local" / "state" / "tracker" / "shared-server",
+        tmp_path / 'mail "state"',
+        tmp_path / 'mail "state"' / "inbox",
+        tmp_path / "main" / ".git" / "main-tree-in-use.lock",
+    ]
+    configured = ["~/.local/state/tracker/shared-server", *map(str, roots[1:])]
+
+    def render():
+        if route == "bare":
+            monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
+            monkeypatch.setattr(codex_session, "find_thread", lambda _: None)
+            return _bare_engine_command("cx", "test-session", worktree, None, "-s", [], sandbox=True)
+        command, server = launched(attach=REMOTE if route == "publisher" else None, thread="new", sandbox=True)
+        return server if route == "publisher" else command
+
+    for paths in (configured, configured[:1]):
+        config_path.write_text(f"[codex.sandbox]\nwritable_roots = {json.dumps(paths)}\n", encoding="utf-8")
+        command = render()
+        overrides = {
+            key: tomllib.loads(f"value = {value}")["value"]
+            for flag, arg in pairwise(command)
+            if flag == "-c"
+            for key, _, value in [arg.partition("=")]
+        }
+        assert set(overrides["sandbox_workspace_write.writable_roots"]) == {
+            str(path.resolve()) for path in [worktree, *roots[: len(paths)]]
+        }
+        assert overrides["shell_environment_policy.set.AI_SESSION_NAME"] == "test-session"
+        assert overrides["sandbox_workspace_write.exclude_tmpdir_env_var"] is True
+        assert overrides["sandbox_workspace_write.exclude_slash_tmp"] is True
+
+
+@pytest.mark.parametrize("root", ["~", "/"])
+def test_given_broad_configured_root_when_launching_bare_then_refuses(monkeypatch, tmp_path, root):
+    config_path = Path(config.config_file_text())
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(f"[codex.sandbox]\nwritable_roots = [{json.dumps(root)}]\n", encoding="utf-8")
+    monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
+
+    with pytest.raises(launch_permissions.LaunchPermissionError, match="must exclude home and its ancestors"):
+        _bare_engine_command("cx", "test-session", tmp_path, None, "-s", [], sandbox=True)

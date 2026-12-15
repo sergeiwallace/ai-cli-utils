@@ -123,6 +123,13 @@ require_remote_control = true
 
 [codex.publisher]
 
+[codex.sandbox]
+## Extra writable paths for sandboxed Codex sessions, read on every launch.
+## Use absolute paths or paths starting with ~/. The session checkout is added
+## automatically. List each tool's state directory and each existing shared lock
+## file that needs writes. Configuring this list also disables implicit temp roots.
+# writable_roots = ["~/mytools/state", "~/myproject/.git/tool.lock"]
+
 [agy]
 # command = "agy"
 # confined = false  (true, or `ai g -K`: run Linux interactive sessions through launcher, not agy directly)
