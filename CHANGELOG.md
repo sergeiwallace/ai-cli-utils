@@ -11,6 +11,10 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 ### Added
 
+- `ai pr-sweep` lists every open pull request in the organization that has been open past an age
+  (24 hours by default), routes each to the session `fleet-liveness route --repo` names for its
+  repository and messages that session. A PR no session owns is reported to `--alert-target` (or `AI_PR_SWEEP_ALERT_TARGET`), and the
+  command exits 3. A PR is announced once per day. `--no-notify` prints without sending.
 - `ai add-name -o/--owner-approved NAME` keeps a name the owner approved in the published
   `keep_names`, so a launch that chooses it by hand is no longer refused for being one edit from a
   name another session holds. Held names, aliases, title prefix pairs and the length limits still

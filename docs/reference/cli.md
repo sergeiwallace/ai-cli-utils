@@ -62,6 +62,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai notifications log`](#ai-notifications-log) | Show notification history |
 | [`ai notifications send`](#ai-notifications-send) | Send a notification through the configured channels |
 | [`ai p`](#ai-p) | Launch a Pi session |
+| [`ai pr-sweep`](#ai-pr-sweep) | List open organization PRs past an age and route each to its repo's owner |
 | [`ai probe-transcripts`](#ai-probe-transcripts) | Session names: prove each installed client's transcript probe answers present, absent and unknown |
 | [`ai ps`](#ai-ps) | Process hygiene — show/kill stale ai-cli processes. |
 | [`ai ps clean`](#ai-ps-clean) | Kill orphaned processes after a confirmation prompt; suspect ones only with -f/--force |
@@ -1165,6 +1166,22 @@ Arguments:
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
 | `-r` | `--resume` |  | Resume the existing session NAME names (its title, first name or index; running or stopped). Refuses, creating nothing, when no session holds NAME |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai pr-sweep
+
+```text
+ai pr-sweep [OPTIONS]
+```
+
+List open organization PRs past an age and route each to its repo's owner
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-o` | `--owner` | `TEXT` | GitHub organization to sweep  [default: iconosys] |
+| `-a` | `--min-age-hours` | `INTEGER` | Only PRs open at least this long  [default: 24] |
+| `-t` | `--alert-target` | `TEXT` | Session (name@host) told about PRs no session owns; without one they are only printed |
+| `-n` | `--no-notify` |  | Print the sweep and send nothing |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai probe-transcripts

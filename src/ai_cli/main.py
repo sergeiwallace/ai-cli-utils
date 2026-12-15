@@ -1570,6 +1570,23 @@ def cmd_copier_update(dry_run, project, inspect_output, no_isolate, no_push):
     sys.exit(cast(int, exit_code))
 
 
+@_cli_group.command("pr-sweep", help="List open organization PRs past an age and route each to its repo's owner")
+@click.option("-o", "--owner", default="iconosys", show_default=True, help="GitHub organization to sweep")
+@click.option("-a", "--min-age-hours", default=24, show_default=True, type=int, help="Only PRs open at least this long")
+@click.option(
+    "-t",
+    "--alert-target",
+    envvar="AI_PR_SWEEP_ALERT_TARGET",
+    default=None,
+    help="Session (name@host) told about PRs no session owns; without one they are only printed",
+)
+@click.option("-n", "--no-notify", is_flag=True, help="Print the sweep and send nothing")
+def cmd_pr_sweep(owner, min_age_hours, alert_target, no_notify):
+    from .pr_sweep import run_sweep
+
+    sys.exit(run_sweep(owner=owner, min_age_hours=min_age_hours, alert_target=alert_target, send_notices=not no_notify))
+
+
 class _LayoutGroup(HelpGroup):
     """``ai layout NAME`` applies the layout NAME unless NAME is one of the group's commands."""
 
