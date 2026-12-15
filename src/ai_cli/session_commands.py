@@ -1734,16 +1734,20 @@ def unretire_identity_command(name, dry_run):
     except (RetireError, OSError, RuntimeError, ValueError, psutil.Error, portalocker.exceptions.LockException) as exc:
         raise click.ClickException(str(exc)) from exc
     if restored is None:
-        click.echo(f"not retired: {name}")
+        output.emit(output.Tag.SESSIONS, "restore", f"not retired: {name}")
     elif dry_run:
-        click.echo(f"would restore: {name} to a normal held name")
+        output.emit(output.Tag.SESSIONS, "restore", f"would restore: {name} to a normal held name")
     else:
         engine, relaunch_disabled = restored
-        click.echo(f"restored: {name}")
+        output.emit(output.Tag.SESSIONS, "restore", f"restored: {name}")
         if relaunch_disabled:
-            click.echo(
+            output.emit(
+                output.Tag.SESSIONS,
+                "restore",
                 f"`ai {engine} {name}` relaunches the session. "
-                f"`ai sessions policy {engine}-{name} auto` re-enables automatic relaunch."
+                f"`ai sessions policy {engine}-{name} auto` re-enables automatic relaunch.",
             )
         else:
-            click.echo(f"`ai {engine} {name}` relaunches the session and re-enables relaunch.")
+            output.emit(
+                output.Tag.SESSIONS, "restore", f"`ai {engine} {name}` relaunches the session and re-enables relaunch."
+            )

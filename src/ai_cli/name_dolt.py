@@ -330,7 +330,7 @@ class DoltRegistry(reg.FleetRegistry):
         """Read a scratch copy because Dolt opens even a SELECT with a writable journal."""
         if not self.has_clone():
             return reg.Snapshot(tip=None, fetched=False, policy_schemas=self.policy_schemas)
-        with tempfile.TemporaryDirectory(prefix="ai-cli-registry-preview-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="ai-cli-registry-preview-", ignore_cleanup_errors=True) as scratch:
             copy = DoltRegistry(
                 self.repo,
                 remote=self.remote,

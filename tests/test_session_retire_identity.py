@@ -248,7 +248,7 @@ def test_given_a_retired_identity_when_restored_then_only_the_hold_changes(sessi
     assert snapshot_tree(session.worktree) == worktree_before
     tip = session.fleet.tip()
     code, out, err = _unretire()
-    assert code == 0 and out == f"not retired: {TITLE}\n", out + err
+    assert code == 0 and out == f"[sessions] restore: not retired: {TITLE}\n", out + err
     assert session.fleet.tip() == tip
 
 
@@ -259,8 +259,8 @@ def test_given_an_active_identity_when_restored_then_it_is_a_noop(session):
     path = name_registry.local_registry_path()
     stat_before = path.stat()
 
-    assert _unretire() == (0, f"not retired: {TITLE}\n", "")
-    assert _unretire() == (0, f"not retired: {TITLE}\n", "")
+    assert _unretire() == (0, f"[sessions] restore: not retired: {TITLE}\n", "")
+    assert _unretire() == (0, f"[sessions] restore: not retired: {TITLE}\n", "")
     stat_after = path.stat()
     assert (stat_after.st_ino, stat_after.st_mtime_ns) == (stat_before.st_ino, stat_before.st_mtime_ns)
     assert session.fleet.rows() == before
