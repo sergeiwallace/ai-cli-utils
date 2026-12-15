@@ -847,6 +847,10 @@ def session_worktree(repo_root: Path, name: str, registered: list[Path]) -> Path
         found = _registered_worktree_at(candidate, registered)
         if found is not None and found not in worktrees:
             worktrees.append(found)
+    container = repo_root / ".worktrees"
+    for nested in registered:
+        if nested.name == name and container in nested.parents and nested != slot and nested not in worktrees:
+            worktrees.append(nested)
     if not worktrees:
         raise RetireError(f"{slot} is not a registered worktree of {repo_root}, and no session record names one")
     if len(worktrees) > 1:
