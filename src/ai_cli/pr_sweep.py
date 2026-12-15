@@ -9,12 +9,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from . import output as _out
 from .atomic_file import write_private
+from .output import Tag
 
 EXIT_UNOWNED = 3
 DEFAULT_OWNER = "iconosys"
 DEFAULT_MIN_AGE_HOURS = 24
-DEFAULT_ALERT_TARGET = "aih-fw-fm-hal@fw-lnx"
 DEFAULT_RENOTIFY_HOURS = 24
 _STATE_PATH = Path.home() / ".local" / "state" / "ai-cli-utils" / "pr-sweep.json"
 
@@ -164,7 +165,7 @@ def _describe(row: SweepRow) -> str:
 def notify(
     rows: list[SweepRow],
     *,
-    alert_target: str,
+    alert_target: str | None,
     state_path: Path = _STATE_PATH,
     now: datetime,
     renotify_hours: int = DEFAULT_RENOTIFY_HOURS,
@@ -186,7 +187,7 @@ def notify(
     for owner, owned in by_owner.items():
         lines = "\n".join(_describe(row) for row in owned)
         send(owner, f"{len(owned)} open PR(s) in your repos past 24h", f"Open PRs past 24h, routed to you:\n{lines}")
-    if unowned:
+    if unowned and alert_target:
         lines = "\n".join(_describe(row) for row in unowned)
         send(alert_target, f"{len(unowned)} open PR(s) with no owning session", f"No session owns these:\n{lines}")
     for row in due:
@@ -205,12 +206,13 @@ def render(rows: list[SweepRow]) -> str:
 
 
 def run_sweep(
-    *, owner: str, min_age_hours: int, alert_target: str, send_notices: bool, now: datetime | None = None
+    *, owner: str, min_age_hours: int, alert_target: str | None, send_notices: bool, now: datetime | None = None
 ) -> int:
     """Print the sweep; exit 0 when every PR has an owner, EXIT_UNOWNED when some have none."""
     moment = now or datetime.now(UTC)
     rows = sweep(list_open_pull_requests(owner), now=moment, min_age_hours=min_age_hours)
-    print(render(rows))
+    for line in render(rows).splitlines():
+        _out.emit(Tag.SYNC, "report", line)
     if send_notices:
         notify(rows, alert_target=alert_target, now=moment)
     return EXIT_UNOWNED if any(row.owner is None for row in rows) else 0

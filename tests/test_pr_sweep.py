@@ -35,16 +35,16 @@ def test_given_owned_and_unowned_prs_when_notified_then_owners_get_theirs_and_th
     rows = pr_sweep.sweep(
         [_pr("a", 1, 30), _pr("a", 2, 31), _pr("nova", 3, 40)],
         now=NOW,
-        route=lambda repo: None if repo == "nova" else "a-owner@fw-lnx",
+        route=lambda repo: None if repo == "nova" else "a-owner@host-1",
     )
 
     counts = pr_sweep.notify(
-        rows, alert_target="hal@fw-lnx", state_path=tmp_path / "state.json", now=NOW, send=lambda *a: sent.append(a)
+        rows, alert_target="lead@host-1", state_path=tmp_path / "state.json", now=NOW, send=lambda *a: sent.append(a)
     )
 
     assert counts == (2, 1)
-    assert {target for target, _, _ in sent} == {"a-owner@fw-lnx", "hal@fw-lnx"}
-    (alert,) = [body for target, _, body in sent if target == "hal@fw-lnx"]
+    assert {target for target, _, _ in sent} == {"a-owner@host-1", "lead@host-1"}
+    (alert,) = [body for target, _, body in sent if target == "lead@host-1"]
     assert "https://x/nova/3" in alert and "https://x/a/1" not in alert
 
 
@@ -88,7 +88,7 @@ def test_given_an_unowned_pr_when_the_sweep_runs_then_it_exits_nonzero_and_print
 def test_given_gh_output_when_listing_then_each_pr_is_parsed(monkeypatch):
     payload = [
         {
-            "repository": {"name": "ai-core"},
+            "repository": {"name": "example-repo"},
             "number": 7,
             "title": "t",
             "createdAt": "2026-12-14T10:00:00Z",
@@ -106,7 +106,7 @@ def test_given_gh_output_when_listing_then_each_pr_is_parsed(monkeypatch):
 
     (item,) = pr_sweep.list_open_pull_requests("o")
 
-    assert (item.repo, item.number, item.is_draft) == ("ai-core", 7, True)
+    assert (item.repo, item.number, item.is_draft) == ("example-repo", 7, True)
     assert item.created_at == datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
 
 
@@ -123,5 +123,17 @@ def test_given_the_pr_sweep_command_when_run_with_no_notify_then_it_prints_and_s
     result = CliRunner().invoke(cmd_pr_sweep, ["--no-notify", "--owner", "org"])
 
     assert result.exit_code == 0
-    assert "o@h\t" in result.output and "https://x/a/1" in result.output
+    assert "o@h" in result.output and "https://x/a/1" in result.output
     assert calls == []
+
+
+def test_given_no_alert_target_when_unowned_prs_are_found_then_nothing_is_sent_for_them(tmp_path):
+    sent = []
+    rows = pr_sweep.sweep([_pr("nova", 3, 40)], now=NOW, route=lambda repo: None)
+
+    counts = pr_sweep.notify(
+        rows, alert_target=None, state_path=tmp_path / "state.json", now=NOW, send=lambda *a: sent.append(a)
+    )
+
+    assert counts == (0, 1)
+    assert sent == []

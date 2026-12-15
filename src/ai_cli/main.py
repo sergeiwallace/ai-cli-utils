@@ -1576,9 +1576,9 @@ def cmd_copier_update(dry_run, project, inspect_output, no_isolate, no_push):
 @click.option(
     "-t",
     "--alert-target",
-    default="aih-fw-fm-hal@fw-lnx",
-    show_default=True,
-    help="Session told about PRs no session owns",
+    envvar="AI_PR_SWEEP_ALERT_TARGET",
+    default=None,
+    help="Session (name@host) told about PRs no session owns; without one they are only printed",
 )
 @click.option("-n", "--no-notify", is_flag=True, help="Print the sweep and send nothing")
 def cmd_pr_sweep(owner, min_age_hours, alert_target, no_notify):
