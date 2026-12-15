@@ -191,13 +191,15 @@ def test_given_another_clients_session_when_named_then_it_refuses(launches, args
     assert_refusal(launches, ["ai", "cx", *args, "-p", REPO, "-b", "-D"], "reserved for agy", "codex")
 
 
-def test_given_another_clients_label_when_reattached_then_it_refuses(launches):
+@pytest.mark.parametrize("full_title", [False, True])
+def test_given_another_clients_label_when_reattached_then_it_refuses(launches, full_title):
     label = "review-queue"
     slot = name_registry.Slot(
         repo=REPO, repo_alias=REPO, host_alias=HOST_ALIAS, label=label, machine=HOST, client="agy"
     )
     name_registry.reserve_label(launches.fleet.registry, slot, label)
-    assert_refusal(launches, ["ai", "cx", label, "--no-name", "-p", REPO, "-b", "-D"], "reserved for agy", "codex")
+    args = [f"{STEM}-{label}"] if full_title else [label, "--no-name"]
+    assert_refusal(launches, ["ai", "cx", *args, "-p", REPO, "-b", "-D"], "reserved for agy", "codex")
 
 
 def test_given_a_cached_owner_elsewhere_when_offline_then_reattach_refuses(launches):
