@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shlex
@@ -17,6 +19,7 @@ from . import config as _config
 from .git_repair import _git_env
 
 _RECOVERY_BODY_MAX_BYTES = 20 * 1024
+_RESTORE_NOTE = "Restore the backup in a separate worktree to resolve and validate the template update."
 _STDERR_EDGE = 300
 
 
@@ -242,6 +245,39 @@ def _tracker_failure(summary: str, proc: subprocess.CompletedProcess) -> str:
     return f"{summary} (exit {proc.returncode}: {text})" if text else f"{summary} (exit {proc.returncode})"
 
 
+def _has_conflict_comment(root: Path, issue: str, paths: list[str], template_range: str, fingerprint: str) -> bool:
+    from .session_migrate import _bd
+
+    listed = _bd(root, "comments", issue, "--json")
+    if listed.returncode != 0:
+        raise RuntimeError(_tracker_failure("could not read existing recovery comments", listed))
+    try:
+        comments = json.loads(listed.stdout)
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError("recovery comment search returned invalid JSON") from exc
+    if not isinstance(comments, list) or any(not isinstance(row, dict) for row in comments):
+        raise RuntimeError("recovery comment search returned no comment list")
+    legacy_pattern = re.compile(
+        r"Backup anchor: [^\n]+\nConflicted paths: ([^\n]+)\nTemplate commit range: "
+        + re.escape(template_range)
+        + "\n"
+        + re.escape(_RESTORE_NOTE)
+        + "\n?"
+    )
+    legacy_paths = set(paths or ["(semantic failure; inspect snapshot)"])
+    for row in comments:
+        body = row.get("text")
+        if not isinstance(body, str):
+            continue
+        lines = body.splitlines()
+        if lines and lines[-1] == f"Conflict fingerprint: {fingerprint}" and lines[0].startswith("Backup anchor: "):
+            return True
+        legacy = legacy_pattern.fullmatch(body)
+        if legacy and set(legacy[1].split(", ")) == legacy_paths:
+            return True
+    return False
+
+
 def _file_recovery_issue(
     root: Path,
     ref: str,
@@ -251,7 +287,7 @@ def _file_recovery_issue(
     *,
     failure_label: str = "Push failure output:",
 ) -> str | UnfiledRecoveryIssue:
-    """Create an issue or comment on the matching open issue using a body file.
+    """Create an issue or add new conflict details to the matching open issue.
 
     Cap the UTF-8 body at 20 KiB, retaining the diagnostic tail and reporting bytes cut.
     A repository with no ``.beads/`` files into the store its fleet registry entry names, and
@@ -259,13 +295,37 @@ def _file_recovery_issue(
     """
     # Reuse the existing local-store helper: it strips store overrides and uses
     # sandbox mode, leaving store publication to the caller.
-    import json
-
     from .session_migrate import _bd
 
     marker = f"[copier-update:{root.name}]"
     title = f"{marker} Resolve failed template update"
+    issue = None
+    store = (root, None)
+    if (root / ".beads").exists():
+        listed = _bd(root, "list", "--all", "--json", "--limit", "0")
+        if listed.returncode != 0:
+            raise RuntimeError(_tracker_failure("could not search the repository issue store", listed))
+        try:
+            rows = json.loads(listed.stdout)
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError("repository issue search returned invalid JSON") from exc
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise RuntimeError("repository issue search returned no issue list")
+        issue = next(
+            (
+                str(row["id"])
+                for row in rows
+                if marker in str(row.get("title", ""))
+                and row.get("status") not in ("closed", "tombstone")
+                and row.get("id")
+            ),
+            None,
+        )
+    else:
+        store = _registry_issue_store(root)
+
     header = f"Backup anchor: {ref}\n"
+    footer = _RESTORE_NOTE
     if failure_output:
         header += f"{failure_label}\n"
         details = failure_output
@@ -277,12 +337,15 @@ def _file_recovery_issue(
     else:
         header += "Conflicted paths: "
         details = ", ".join(conflicts) or "(semantic failure; inspect snapshot)"
+        if issue:
+            paths = sorted(set(conflicts))
+            fingerprint = hashlib.sha256(json.dumps([template_range, paths]).encode()).hexdigest()
+            if _has_conflict_comment(root, issue, paths, template_range, fingerprint):
+                return issue
+            footer = f"Conflict fingerprint: {fingerprint}"
 
     prefix = header.encode("utf-8")
-    suffix = (
-        f"\nTemplate commit range: {template_range}\n"
-        "Restore the backup in a separate worktree to resolve and validate the template update."
-    ).encode()
+    suffix = f"\nTemplate commit range: {template_range}\n{footer}".encode()
     payload = details.encode("utf-8")
     available = _RECOVERY_BODY_MAX_BYTES - len(prefix) - len(suffix)
     if len(payload) > available:
@@ -292,36 +355,14 @@ def _file_recovery_issue(
         tail = payload[start:].decode("utf-8", errors="ignore").encode("utf-8")
         payload = notice.format(len(payload) - len(tail)).encode("utf-8") + tail
 
-    if not (root / ".beads").exists():
-        store = _registry_issue_store(root)
-        if store is None:
-            return _save_unfiled_recovery_issue(root, ref, title, prefix + payload + suffix)
-        with tempfile.TemporaryDirectory(prefix="ai-copier-recovery-") as directory:
-            body_path = Path(directory).absolute() / "body.txt"
-            body_path.write_bytes(prefix + payload + suffix)
-            return _create_with_bd_new(*store, title, body_path)
-
-    listed = _bd(root, "list", "--all", "--json", "--limit", "0")
-    if listed.returncode != 0:
-        raise RuntimeError(_tracker_failure("could not search the repository issue store", listed))
-    try:
-        rows = json.loads(listed.stdout)
-    except (ValueError, TypeError) as exc:
-        raise RuntimeError("repository issue search returned invalid JSON") from exc
-    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-        raise RuntimeError("repository issue search returned no issue list")
+    if store is None:
+        return _save_unfiled_recovery_issue(root, ref, title, prefix + payload + suffix)
     with tempfile.TemporaryDirectory(prefix="ai-copier-recovery-") as directory:
         body_path = Path(directory).absolute() / "body.txt"
         body_path.write_bytes(prefix + payload + suffix)
-        for row in rows:
-            if (
-                marker in str(row.get("title", ""))
-                and row.get("status") not in ("closed", "tombstone")
-                and row.get("id")
-            ):
-                issue = str(row["id"])
-                commented = _bd(root, "comments", "add", issue, "--file", str(body_path))
-                if commented.returncode != 0:
-                    raise RuntimeError(_tracker_failure("could not comment on the existing recovery issue", commented))
-                return issue
-        return _create_with_bd_new(root, None, title, body_path)
+        if issue:
+            commented = _bd(root, "comments", "add", issue, "--file", str(body_path))
+            if commented.returncode != 0:
+                raise RuntimeError(_tracker_failure("could not comment on the existing recovery issue", commented))
+            return issue
+        return _create_with_bd_new(*store, title, body_path)
