@@ -113,6 +113,21 @@ stateDiagram-v2
 
 The exit causes the registry records are `manual_exit`, `terminal_quit_or_crash`, `host_reboot`, `maintenance_wind_down` and `unknown` ([`session_registry.py`](../src/ai_cli/session_registry.py), `EXIT_CAUSES`). The restart settings that act on them are described in [session-restart.md](session-restart.md).
 
+### Integrating an external work queue
+
+Keep three questions separate when a scheduler drives `ai`. Which task can this worker change? Which conversation has the context? Which process is currently running it? A session name is useful for finding a conversation again. Two clients can still be given the same name by an external caller.
+
+| Observation | Action for the caller | Evidence before continuing |
+| --- | --- | --- |
+| A matching process is running | Reuse it on its registered host. Reattach only when interaction is needed. | Match the project, client, worktree and current run. A visible pane alone cannot confirm that a task started. |
+| The process exited with saved state | Check [restart policy](session-restart.md) and resume the same client if supported. | Match the saved conversation and current task owner. Respect a deliberate exit. |
+| A second worker must take over | Stop assigning new work to the first worker. Save the revision, unfinished step and verification result. Have the receiver acknowledge that checkpoint. | Transfer the task once in the external queue. Reject writes from the previous owner even if its terminal reconnects. |
+| No eligible worker exists | Check capacity before starting another process. Reserve a distinct name for each new worker. | Recheck the task after acquiring the slot. Release the slot if another worker already owns the task. |
+
+For example, if a launcher loses the response to a request for `session-1`, first inspect the registry and the task record. Reuse the original task ID on retry. An external scheduler should require a fresh ownership check before a write, including after a restart. The queue supplies that check. The local registry supplies process identity.
+
+For a controlled shutdown, finish the task or confirm a handoff before using the normal exit path. Check that the intended client and its owned pane have stopped. Leave unrelated panes alone. For a different client, pass a checkpoint it can read and verify the first useful action. Native conversation formats can differ between clients.
+
 ## Sub-systems
 
 ### CLI and command tree
