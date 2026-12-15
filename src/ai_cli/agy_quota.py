@@ -1569,6 +1569,10 @@ def _select_agy_window_bucket(status: dict[str, Any], window_kind: str) -> dict[
     ]
     if not matches:
         return None
+    primary = status.get("primary_bucket")
+    family = primary.rsplit("-", 1)[0] if isinstance(primary, str) and "-" in primary else ""
+    if family:
+        matches = [b for b in matches if str(b.get("bucket_id", "")).startswith(f"{family}-")] or matches
     matches.sort(key=lambda b: str(b.get("bucket_id", "")))
     return matches[0]
 
