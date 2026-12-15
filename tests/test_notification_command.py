@@ -85,16 +85,24 @@ class TestConfiguredCommand:
         assert results[0].success is False
         assert results[0].error == "my-notifier exited 1: verdict=skipped reason=muted"
 
-    def test_given_windows_and_a_configured_command_when_notifying_then_the_toast_fires_and_the_command_does_not(
+    def test_given_windows_and_a_configured_command_when_notifying_then_the_command_runs_and_no_toast_fires(
         self, spawns
     ):
         toasts = MagicMock()
         with patch.dict("sys.modules", {"windows_toasts": toasts}):
-            results = _notify("win32", {"command": _COMMAND})
+            results = _notify("win32", {"command": _COMMAND}, url="https://example.com/a")
 
-        assert spawns.argv == []
-        toasts.WindowsToaster.return_value.show_toast.assert_called_once()
+        assert spawns.argv == [["my-notifier", "--feature", "general", "Title", "Body\nhttps://example.com/a"]]
+        toasts.WindowsToaster.assert_not_called()
         assert results == [NotificationResult(channel="os", success=True)]
+
+    def test_given_a_command_whose_program_starts_with_a_tilde_when_notifying_then_it_runs_from_the_home_dir(
+        self, spawns
+    ):
+        with patch("os.path.expanduser", side_effect=lambda path: path.replace("~", "/home/user", 1)):
+            _notify("linux", {"command": ["~/bin/my-notifier", "{feature}"]})
+
+        assert spawns.argv == [["/home/user/bin/my-notifier", "general", "Title", "Body"]]
 
     @pytest.mark.parametrize(("platform", "program"), [("darwin", "osascript"), ("linux", "notify-send")])
     def test_given_no_command_when_notifying_then_the_native_banner_fires_as_before(self, spawns, platform, program):
@@ -165,12 +173,16 @@ class TestSyncConflictNotification:
         assert spawns.argv == []
         toasts.WindowsToaster.assert_not_called()
 
-    def test_given_windows_and_a_configured_command_when_a_conflict_is_found_then_nothing_posts(self, spawns, tmp_path):
+    def test_given_windows_and_a_configured_command_when_a_conflict_is_found_then_the_command_runs(
+        self, spawns, tmp_path
+    ):
         toasts = MagicMock()
         with patch.dict("sys.modules", {"windows_toasts": toasts}):
             self._conflict(tmp_path, "win32", {"command": _COMMAND})
 
-        assert spawns.argv == []
+        assert [argv[:4] for argv in spawns.argv] == [
+            ["my-notifier", "--feature", "build", "ai sync: conflict detected"]
+        ]
         toasts.WindowsToaster.assert_not_called()
 
     def test_given_a_configured_command_that_is_missing_when_a_conflict_is_found_then_it_warns_and_posts_nothing(
