@@ -1034,6 +1034,25 @@ def read_codex_publisher_config(config: dict) -> dict:
     return result
 
 
+def read_codex_sandbox_roots(config: dict) -> list[Path] | None:
+    """Read the opt-in list of extra paths for a workspace-write Codex launch."""
+    codex = config.get("codex", {})
+    if not isinstance(codex, dict):
+        raise ValueError("codex must be a table")
+    section = codex.get("sandbox", {})
+    if not isinstance(section, dict):
+        raise ValueError("codex.sandbox must be a table")
+    entries = section.get("writable_roots")
+    if entries is None:
+        return None
+    if not isinstance(entries, list) or not all(isinstance(path, str) and path.strip() for path in entries):
+        raise ValueError("codex.sandbox.writable_roots must be a list of paths")
+    roots = [Path(path).expanduser() for path in entries]
+    if any(not path.is_absolute() for path in roots):
+        raise ValueError("codex.sandbox.writable_roots requires absolute or home-relative paths")
+    return roots
+
+
 def read_relaunch_config(config: dict) -> dict:
     """Validate a fresh relaunch section; an invalid setting never enables the resolver."""
     section = config.get("relaunch", {})
@@ -1191,6 +1210,13 @@ require_remote_control = true
 # background_hold_log = "/path/to/log"
 
 [codex.publisher]
+
+[codex.sandbox]
+## Extra writable paths for sandboxed Codex sessions, read on every launch.
+## Use absolute paths or paths starting with ~/. The session checkout is added
+## automatically. List each tool's state directory and each existing shared lock
+## file that needs writes. Configuring this list also disables implicit temp roots.
+# writable_roots = ["~/mytools/state", "~/myproject/.git/tool.lock"]
 
 [agy]
 # command = "agy"

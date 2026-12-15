@@ -106,6 +106,8 @@ def _bare_engine_command(
         extra_args = _codex_session.codex_passthrough_args(extra_args)
         own = _codex_session.exclusive_process_flags()
         perm_flags = _launch_permissions.codex_permission_flags(sandbox=effective_sandbox, extra_args=extra_args)
+        if effective_sandbox and perm_flags:
+            perm_flags.extend(_launch_permissions.codex_workspace_config(target_root, ai_name))
         policy = _session_model.load_policy()
         model_flags = (
             _session_model.codex_launch_flags(
