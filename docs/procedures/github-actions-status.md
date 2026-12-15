@@ -293,7 +293,9 @@ self-hosted runner:
   host must provide tmux, since no step there may use `sudo` or a package manager;
 - the macOS shards run `brew install tmux` only when tmux is missing;
 - the publish job publishes with `uv publish --trusted-publishing always`, because
-  `pypa/gh-action-pypi-publish` needs Docker; it keeps `id-token: write`;
+  `pypa/gh-action-pypi-publish` needs Docker; it keeps `id-token: write`. It never builds: the
+  build job runs `uv build`, attests the files with `actions/attest-build-provenance` and uploads
+  them, and the publish job downloads and publishes exactly those files;
 - the wiki publish job needs `git` and `rsync` on the host.
 
 A self-hosted runner may export `CI_TEST_WRAPPER`, a command prefix that the Linux and macOS test
