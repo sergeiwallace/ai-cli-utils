@@ -4,6 +4,7 @@ import shlex
 import shutil
 import subprocess
 from itertools import permutations
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,7 +12,7 @@ import pytest
 from conftest import run_cli
 from name_fleet import FLOW_BACKEND, HOST, HOST_ALIAS, NAMES, OTHER_HOST, REPO, STEM, build_fleet
 
-from ai_cli import name_registry, session_naming, session_registry
+from ai_cli import name_registry, session_naming, session_registry, session_run_state
 
 pytestmark = [pytest.mark.usefixtures("registry_backend"), FLOW_BACKEND]
 NAME = "demo"
@@ -43,13 +44,23 @@ def launches(tmp_path, monkeypatch, register_repo):
     handoff = Mock(return_value=0)
     process = Mock(side_effect=AssertionError("client process started"))
     monkeypatch.setattr("ai_cli.session_launch.terminal._exec_handoff", process)
+    tmux_create = Mock(side_effect=AssertionError("tmux session created"))
     monkeypatch.setattr("ai_cli.transport.run_ssh_with_reconnect", handoff)
     monkeypatch.setattr("ai_cli.iterm2._assign_iterm2_color_slot", Mock(return_value=None))
     monkeypatch.setattr("ai_cli.iterm2._emit_iterm2_profile_setup", Mock())
-    config = {"remote": {"host": "server.example.com", "user": "user", "transport": "ssh"}}
+    config = {
+        "remote": {"host": "server.example.com", "user": "user", "transport": "ssh"},
+        "session": {"use_tmux": False},
+    }
     run = subprocess.run
 
     def ssh(command, *args, **kwargs):
+        if isinstance(command, list) and Path(command[0]).name == "tmux":
+            if "new-session" in command:
+                return tmux_create(command)
+            if "-V" in command:
+                return subprocess.CompletedProcess(command, 0, "tmux 3.5\n", "")
+            return subprocess.CompletedProcess(command, 1, "", "no server running")
         if not isinstance(command, list) or command[0] != "ssh":
             return run(command, *args, **kwargs)
         wrapper = shlex.split(command[-1])[-1]
@@ -60,7 +71,15 @@ def launches(tmp_path, monkeypatch, register_repo):
         return subprocess.CompletedProcess(command, 0, "/bin/bash\n", "")
 
     monkeypatch.setattr(subprocess, "run", ssh)
-    return SimpleNamespace(fleet=fleet, config=config, started=started, handoff=handoff, process=process, repo=repo)
+    return SimpleNamespace(
+        fleet=fleet,
+        config=config,
+        started=started,
+        handoff=handoff,
+        process=process,
+        repo=repo,
+        tmux_create=tmux_create,
+    )
 
 
 def reserve(fleet, name, client, *, machine=HOST, alias=REPO):
@@ -143,6 +162,7 @@ def assert_refusal(launches, argv, *messages):
     launches.started.assert_not_called()
     launches.process.assert_not_called()
     launches.handoff.assert_not_called()
+    launches.tmux_create.assert_not_called()
     assert set(launches.repo.glob(".worktrees/*")) == worktrees
     assert (launches.fleet.tip(), name_registry.read_spool(), session_registry.load_registry()) == before
 
@@ -203,3 +223,99 @@ def test_given_an_own_spare_when_offline_then_the_named_launch_activates_it(laun
     assert launches.started.call_args.args[0] == f"{STEM}-{spare}"
     assert name_registry.read_spool()[spare]["client"] == "codex"
     assert launches.fleet.tip() == before
+
+
+def test_given_a_malformed_owner_when_reattached_then_it_refuses(launches):
+    reserve(launches.fleet, NAME, "codex")
+    launches.fleet.registry.transact(
+        lambda snapshot: name_registry.Change(
+            {name_registry.row_path(NAME): name_registry.encode_json({**snapshot.rows[NAME], "client": None})},
+            "test: publish a legacy row without an owner",
+        )
+    )
+    assert_refusal(launches, ["ai", "cx", NAME, "-p", REPO, "-b", "-D"], "invalid registry row")
+
+
+def test_given_a_missing_registry_when_resuming_a_worktree_then_it_refuses(launches):
+    policy = launches.fleet.repo / name_registry.POLICY_MARKER
+    assert policy.is_file()
+    parked = policy.with_suffix(".unused")
+    assert not parked.exists()
+    policy.rename(parked)
+    marker = launches.fleet.repo / name_registry.FLEET_PROJECTS_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    with marker.open("x", encoding="utf-8") as handle:
+        handle.write(f'[[projects]]\nname = "{REPO}"\ntask_prefix = "{REPO}"\n')
+    (launches.repo / ".worktrees" / f"{STEM}-{NAME}").mkdir(parents=True)
+    assert_refusal(launches, ["ai", "cx", NAME, "-r", "-p", REPO, "-b", "-D"], "predates human session names")
+
+
+def test_given_another_clients_name_when_firstmate_is_requested_then_it_refuses(launches):
+    reserve(launches.fleet, NAME, "agy")
+    home = launches.fleet.tmp / "chief-home"
+    (home / "config").mkdir(parents=True)
+    (home / "config" / "message-transports.json").write_text(
+        '{"schema_version":1,"primary":"native","fallbacks":[]}', encoding="utf-8"
+    )
+    launches.config["firstmate"] = {"project": REPO, "session_name": "chief", "instance_key_prefix": "test"}
+    assert_refusal(launches, ["ai", "cx", "-F", "-H", str(home), "-N", NAME, "-b", "-D"], "reserved for agy", "codex")
+    assert not (home / "registry.json").exists()
+
+
+def test_given_another_clients_name_when_replayed_then_it_refuses(launches, monkeypatch):
+    reserve(launches.fleet, NAME, "agy")
+    session = f"cx-{STEM}-{NAME}"
+    launches.config["machine"] = {"host_id": HOST}
+    session_run_state.register(
+        session,
+        recipe={
+            "engine": "cx",
+            "session_name": session,
+            "owning_host": HOST,
+            "project": REPO,
+            "cwd": str(launches.repo),
+            "argv": ["ai", "cx", session, "--project-prefix", REPO],
+            "options": {"bare": True},
+            "extra_args": [],
+            "shell": "/bin/sh",
+            "command": ["codex"],
+        },
+        host=HOST,
+    )
+    monkeypatch.setattr("ai_cli.tmux_binary.discover_sockets", lambda: ())
+    before = launches.fleet.tip(), name_registry.read_spool()
+    code, out, err = run_cli(["ai", "sessions", "relaunch", session], launches.config)
+    assert code != 0, out + err
+    assert "reserved for agy" in err and "codex" in err
+    launches.process.assert_not_called()
+    launches.tmux_create.assert_not_called()
+    assert (launches.fleet.tip(), name_registry.read_spool()) == before
+    assert [row["name"] for row in session_registry.load_registry()["sessions"]] == [session]
+
+
+def test_given_two_clients_claiming_a_name_when_the_first_push_loses_then_only_the_winner_owns_it(
+    launches, monkeypatch
+):
+    other = launches.fleet.other_machine()
+    slot = name_registry.Slot(
+        repo=REPO, repo_alias=REPO, host_alias=HOST_ALIAS, label=None, machine=OTHER_HOST, client="agy"
+    )
+    run = name_registry.bounded_run.run
+    winning_row = None
+
+    def publish_competing_claim_before_push(command, **kwargs):
+        nonlocal winning_row
+        if command[:3] == ["git", "-C", str(launches.fleet.repo)] and "push" in command and winning_row is None:
+            winning_row = name_registry.reserve_hand_chosen(
+                other, NAME, slot, add=False, via="test", added_by="test", words=frozenset()
+            ).row
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(name_registry.bounded_run, "run", publish_competing_claim_before_push)
+    code, out, err = run_cli(["ai", "cx", "-N", NAME, "-p", REPO, "-b", "-D"], launches.config)
+    assert code != 0, out + err
+    assert "reserved for agy" in err and "codex" in err
+    assert winning_row is not None and launches.fleet.rows()[NAME] == winning_row
+    launches.started.assert_not_called()
+    launches.process.assert_not_called()
+    launches.tmux_create.assert_not_called()
