@@ -20,6 +20,14 @@ import yaml
 from ai_cli import copier_recovery, copier_update, session_migrate
 from ai_cli.git_repair import _git_env
 
+_REAL_ROUTED_OWNER = copier_recovery._routed_owner
+
+
+@pytest.fixture(autouse=True)
+def _no_live_routing(monkeypatch):
+    """Routing asks the live fleet; these tests substitute the answer."""
+    monkeypatch.setattr(copier_recovery, "_routed_owner", lambda repo_name: None)
+
 
 def _git(repo, *args, check=True):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check, env=_git_env())
@@ -883,3 +891,132 @@ def test_given_the_temp_worktree_removal_fails_when_an_update_lands_then_the_run
     output = capsys.readouterr().out
     assert "RECOVERY FAILED" in output
     assert f"{wt}: worktree or branch cleanup failed" in output
+
+
+class _FakeTracker:
+    """An in-memory Beads store for the template and the ``bd-new`` calls made against it."""
+
+    def __init__(self):
+        self.issues = []
+        self.created = []
+        self.comments = []
+
+    def bd(self, store, *args):
+        if args[:2] == ("list", "--all"):
+            return subprocess.CompletedProcess(args, 0, stdout=__import__("json").dumps(self.issues), stderr="")
+        assert args[:2] == ("comments", "add")
+        self.comments.append(args[2])
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    def bd_new(self, command):
+        def flag(name):
+            return command[command.index(name) + 1] if name in command else None
+
+        issue = f"T-{len(self.issues) + 1}"
+        self.issues.append({"id": issue, "title": flag("--title"), "status": "open"})
+        self.created.append(
+            {"id": issue, "type": flag("--type"), "parent": flag("--parent"), "assignee": flag("--assignee")}
+        )
+        return subprocess.CompletedProcess(command, 0, stdout=issue + "\n", stderr="")
+
+
+@pytest.fixture
+def template_store(tmp_path, monkeypatch):
+    template = tmp_path / "projects" / "project-template"
+    (template / ".beads").mkdir(parents=True)
+    tracker = _FakeTracker()
+    real_run = subprocess.run
+
+    def run(command, **kwargs):
+        if Path(command[0]).name == "bd-new":
+            return tracker.bd_new(command)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(copier_recovery.subprocess, "run", run)
+    monkeypatch.setattr(session_migrate, "_bd", tracker.bd)
+    return tmp_path / "projects", tracker
+
+
+def _consumer(projects, name, template="project-template"):
+    consumer = projects / name
+    consumer.mkdir()
+    (consumer / ".copier-answers.yml").write_text(f"_src_path: {template}\n_commit: v1\n")
+    return consumer
+
+
+def test_given_two_repos_failing_on_one_template_commit_when_filed_then_they_share_one_epic(template_store):
+    projects, tracker = template_store
+    commit = "a" * 40
+    for name in ("alpha", "beta"):
+        consumer = _consumer(projects, name)
+        copier_recovery._file_recovery_issue(consumer, f"refs/backup/d/copier-update/{name}", [], f"v1..{commit}")
+
+    epics = [row for row in tracker.created if row["type"] == "epic"]
+    children = [row for row in tracker.created if row["type"] == "bug"]
+    assert len(epics) == 1
+    assert [row["parent"] for row in children] == [epics[0]["id"]] * 2
+    assert any(f"[copier-update-epic:{commit[:12]}]" in row["title"] for row in tracker.issues)
+
+
+def test_given_a_new_template_commit_when_a_repo_fails_then_it_gets_its_own_epic(template_store):
+    projects, tracker = template_store
+    consumer = _consumer(projects, "alpha")
+    for commit in ("a" * 40, "b" * 40):
+        copier_recovery._file_recovery_issue(consumer, "refs/backup/d/copier-update/alpha", [], f"v1..{commit}")
+
+    assert len([row for row in tracker.created if row["type"] == "epic"]) == 2
+
+
+def test_given_a_repo_already_has_an_open_child_when_it_fails_again_then_the_child_gets_a_comment(template_store):
+    projects, tracker = template_store
+    consumer = _consumer(projects, "alpha")
+    for _ in range(2):
+        copier_recovery._file_recovery_issue(consumer, "refs/backup/d/copier-update/alpha", [], f"v1..{'a' * 40}")
+
+    assert len([row for row in tracker.created if row["type"] == "bug"]) == 1
+    assert len(tracker.comments) == 1
+
+
+def test_given_routing_names_an_owner_when_a_child_is_filed_then_it_is_assigned_to_that_session(
+    template_store, monkeypatch
+):
+    projects, tracker = template_store
+    monkeypatch.setattr(copier_recovery, "_routed_owner", lambda repo_name: f"{repo_name}-owner")
+    consumer = _consumer(projects, "alpha")
+    copier_recovery._file_recovery_issue(consumer, "refs/backup/d/copier-update/alpha", [], f"v1..{'a' * 40}")
+
+    (child,) = [row for row in tracker.created if row["type"] == "bug"]
+    assert child["assignee"] == "alpha-owner"
+
+
+def test_given_routing_names_nobody_when_a_child_is_filed_then_no_assignee_is_forced(template_store):
+    projects, tracker = template_store
+    consumer = _consumer(projects, "alpha")
+    copier_recovery._file_recovery_issue(consumer, "refs/backup/d/copier-update/alpha", [], f"v1..{'a' * 40}")
+
+    (child,) = [row for row in tracker.created if row["type"] == "bug"]
+    assert child["assignee"] is None
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "expected"),
+    [
+        (0, "route-to: repo-owner@host-1\n  (ai-heartbeat: ok)\n", "repo-owner"),
+        (3, "own-it\n", None),
+        (2, "", None),
+    ],
+)
+def test_given_fleet_liveness_output_when_routing_a_repo_then_the_owning_session_is_read(
+    monkeypatch, returncode, stdout, expected
+):
+    monkeypatch.setattr(copier_recovery, "_routed_owner", _REAL_ROUTED_OWNER)
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append(command)
+        return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(copier_recovery.subprocess, "run", run)
+
+    assert copier_recovery._routed_owner("knowledge-curation") == expected
+    assert seen == [["fleet-liveness", "route", "--repo", "knowledge-curation"]]
