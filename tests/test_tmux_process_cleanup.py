@@ -302,7 +302,8 @@ def test_given_a_remote_session_when_pytest_ends_then_its_entire_tree_and_socket
                 assert Path(target.cwd()) == Path.cwd()
                 target.send_signal(signal.SIGKILL if outcome.endswith("kill") else signal.SIGTERM)
             result = runner.wait(timeout=_WAIT)
-            assert result == 0 if outcome == "pass" else result != 0
+            output.seek(0)
+            assert result == 0 if outcome == "pass" else result != 0, output.read()
             assert _wait(lambda: not any(_alive(p) for p in processes)), (
                 "pytest left its tmux process tree alive",
                 {"survivors": _describe(processes), "watchers": _describe(watchers) or "exited"},
