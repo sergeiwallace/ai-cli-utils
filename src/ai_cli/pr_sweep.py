@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .atomic_file import write_private
 
+EXIT_UNOWNED = 3
 DEFAULT_OWNER = "iconosys"
 DEFAULT_MIN_AGE_HOURS = 24
 DEFAULT_ALERT_TARGET = "aih-fw-fm-hal@fw-lnx"
@@ -205,10 +206,10 @@ def render(rows: list[SweepRow]) -> str:
 def run_sweep(
     *, owner: str, min_age_hours: int, alert_target: str, send_notices: bool, now: datetime | None = None
 ) -> int:
-    """Print the sweep; exit 0 when every PR has an owner, 1 when some have none."""
+    """Print the sweep; exit 0 when every PR has an owner, EXIT_UNOWNED when some have none."""
     moment = now or datetime.now(UTC)
     rows = sweep(list_open_pull_requests(owner), now=moment, min_age_hours=min_age_hours)
     print(render(rows))
     if send_notices:
         notify(rows, alert_target=alert_target, now=moment)
-    return 1 if any(row.owner is None for row in rows) else 0
+    return EXIT_UNOWNED if any(row.owner is None for row in rows) else 0

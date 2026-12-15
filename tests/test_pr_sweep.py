@@ -81,7 +81,7 @@ def test_given_an_unowned_pr_when_the_sweep_runs_then_it_exits_nonzero_and_print
 
     code = pr_sweep.run_sweep(owner="o", min_age_hours=24, alert_target="hal@h", send_notices=False, now=NOW)
 
-    assert code == 1
+    assert code == pr_sweep.EXIT_UNOWNED
     assert "NO OWNER" in capsys.readouterr().out
 
 
