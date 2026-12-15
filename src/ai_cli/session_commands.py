@@ -482,9 +482,154 @@ def _session_sources(*, refresh: bool):
     return worktrees, catalog, snapshot, notes
 
 
+def _worktree_repo(entry: dict) -> str:
+    raw = entry.get("path")
+    if not isinstance(raw, str) or not raw:
+        return ""
+    path = Path(raw)
+    if path.parent.name == ".worktrees" and path.parent.parent.name:
+        return path.parent.parent.name
+    return ""
+
+
+def _catalog_metadata(here, snapshot) -> tuple[dict[tuple[str, str], dict], dict[str, dict]]:
+    by_host_title: dict[tuple[str, str], dict] = {}
+    by_title: dict[str, dict] = {}
+    for entry in snapshot.rows.values() if snapshot is not None else ():
+        if entry.get("source") in name_registry.RETIREMENT_SOURCES:
+            continue
+        title = entry.get("title")
+        if not isinstance(title, str) or not title:
+            continue
+        key_title = title.casefold()
+        host = entry.get("machine")
+        if isinstance(host, str) and host:
+            norm_host = here.host if here.matches(host) else host
+            by_host_title.setdefault((norm_host, key_title), entry)
+        by_title.setdefault(key_title, entry)
+    return by_host_title, by_title
+
+
+def _entry_repo(entry: dict | None) -> str:
+    if not isinstance(entry, dict):
+        return ""
+    for key in ("repo_alias", "repo"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _format_utc_stamp(value: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if parsed.tzinfo is None:
+        return value
+    return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _entry_changed(entry: dict | None) -> str:
+    if not isinstance(entry, dict):
+        return ""
+    for key in ("activated_at", "reserved_at", "last_validated_at", "first_registered_at"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip():
+            return _format_utc_stamp(value.strip())
+    return ""
+
+
+def _enrich_row(
+    row: session_list_view.Row,
+    here,
+    by_host_title: dict[tuple[str, str], dict],
+    by_title: dict[str, dict],
+    worktrees_by_title: dict[str, dict],
+) -> session_list_view.Row:
+    title = state.canonical_name(row.name).casefold()
+    cat = by_host_title.get((row.host, title)) or by_title.get(title)
+    wt = worktrees_by_title.get(title) if here.matches(row.host) else None
+    client_id = row.client_id
+    if not client_id:
+        client_id = (session_prune.client_for(row.name, cat) if cat else "") or (
+            session_prune.client_for(row.name, wt) if wt else ""
+        )
+    repo = _entry_repo(cat) or row.repo or (_worktree_repo(wt) if wt else "")
+    changed = row.changed or _entry_changed(wt) or _entry_changed(cat)
+    if client_id == row.client_id and repo == row.repo and changed == row.changed:
+        return row
+    return session_list_view.Row(
+        host=row.host,
+        name=row.name,
+        status=row.status,
+        cause=row.cause,
+        changed=changed,
+        relaunch=row.relaunch,
+        client_id=client_id,
+        repo=repo,
+    )
+
+
+def _row_priority(row: session_list_view.Row) -> tuple[int, int, int]:
+    canonical = state.canonical_name(row.name)
+    return (
+        session_list_view._status_rank(row.status),
+        0 if row.relaunch else 1,
+        0 if row.name != canonical else 1,
+    )
+
+
+def _merge_rows(primary: session_list_view.Row, secondary: session_list_view.Row) -> session_list_view.Row:
+    return session_list_view.Row(
+        host=primary.host,
+        name=primary.name,
+        status=primary.status,
+        cause=primary.cause or (secondary.cause if primary.status == secondary.status else ""),
+        changed=primary.changed or secondary.changed,
+        relaunch=primary.relaunch or secondary.relaunch,
+        client_id=primary.client_id or secondary.client_id,
+        repo=primary.repo or secondary.repo,
+    )
+
+
+def _dedupe_rows(rows: list[session_list_view.Row]) -> list[session_list_view.Row]:
+    by_key: dict[tuple[str, str, str], session_list_view.Row] = {}
+    for row in rows:
+        key = (row.host, row.client, state.canonical_name(row.name).casefold())
+        existing = by_key.get(key)
+        if existing is None:
+            by_key[key] = row
+        elif _row_priority(row) < _row_priority(existing):
+            by_key[key] = _merge_rows(row, existing)
+        else:
+            by_key[key] = _merge_rows(existing, row)
+    by_host_title: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for key in by_key:
+        by_host_title.setdefault((key[0], key[2]), []).append(key)
+    for (host, title), keys in by_host_title.items():
+        if len(keys) < 2:
+            continue
+        blank_key = (host, "", title)
+        if blank_key in by_key and by_key[blank_key].name.casefold() == title:
+            targets = [k for k in keys if k != blank_key]
+            best = min(targets, key=lambda k: _row_priority(by_key[k]))
+            by_key[best] = _merge_rows(by_key[best], by_key.pop(blank_key))
+    return list(by_key.values())
+
+
 def _canonical_rows(here, wanted, worktrees, snapshot) -> list[session_list_view.Row]:
     rows = [
-        session_list_view.Row(here.host, name, "stopped", "", "", "", session_prune.client_for(name, entry))
+        session_list_view.Row(
+            here.host,
+            name,
+            "stopped",
+            "",
+            _entry_changed(entry),
+            "",
+            session_prune.client_for(name, entry),
+            _worktree_repo(entry),
+        )
         for entry in worktrees
         if isinstance(name := entry.get("session_name"), str) and name
     ]
@@ -499,11 +644,12 @@ def _canonical_rows(here, wanted, worktrees, snapshot) -> list[session_list_view
             session_list_view.Row(
                 here.host if local else host,
                 name,
-                "stopped" if local else "remote",
-                "",
-                "",
+                "stopped",
+                "" if local else "catalog only",
+                _entry_changed(entry),
                 "",
                 session_prune.client_for(name, entry),
+                _entry_repo(entry),
             )
         )
     return rows
@@ -628,6 +774,9 @@ def prune_sessions(dry_run, apply_changes):
 )
 @click.option("-H", "--host", "hosts", multiple=True, metavar="GLOBS", help="Keep hosts matching these IDs or globs")
 @click.option(
+    "-r", "--repo", "repos", multiple=True, metavar="GLOBS", help="Keep repos matching these aliases or globs"
+)
+@click.option(
     "-n", "--name", "names", multiple=True, metavar="GLOBS", help="Keep session names matching these names or globs"
 )
 @click.option("-F", "--sql-filter", metavar="EXPR", help="Keep rows matching an SQL WHERE body; empty for none")
@@ -643,7 +792,12 @@ def prune_sessions(dry_run, apply_changes):
     metavar="KEYS",
     help=f"Comma-separated columns in display order: {', '.join(session_list_view.FIELDS)}",
 )
-@click.option("-g", "--group-by", type=click.Choice(session_list_view.GROUP_KEYS), help="Column to group rows by")
+@click.option(
+    "-g",
+    "--group-by",
+    metavar="KEYS",
+    help=f"Comma-separated grouping keys, outer to inner: {', '.join(session_list_view.GROUP_KEYS)}",
+)
 @click.option(
     "-s",
     "--sort-by",
@@ -657,6 +811,7 @@ def list_sessions(
     statuses=(),
     clients=(),
     hosts=(),
+    repos=(),
     names=(),
     sql_filter=None,
     scope=None,
@@ -666,9 +821,9 @@ def list_sessions(
 ):
     if as_json and scope in ("group", "fleet"):
         raise click.UsageError("-j/--json prints this host's registry only; drop -S/--scope or -j")
-    if as_json and (statuses or clients or hosts or names or sql_filter is not None or columns is not None):
+    if as_json and (statuses or clients or hosts or repos or names or sql_filter is not None or columns is not None):
         raise click.UsageError(
-            "-j/--json prints this host's registry records unfiltered; drop -t, -c, -H, -n, -F and -C, or -j"
+            "-j/--json prints this host's registry records unfiltered; drop -t, -c, -H, -r, -n, -F and -C, or -j"
         )
     try:
         cfg = config.load_config(read_only=True)
@@ -678,6 +833,8 @@ def list_sessions(
             configured = scope is not None or "scope" in cfg.get("sessions_list", {})
             scope, narrowed = session_list_view.effective_scope(cfg.get("machine", {}), scope or view["scope"])
             narrowed = narrowed if configured else ""
+        if group_by is not None:
+            view["group_by"] = session_list_view.parse_group_by(group_by, "-g/--group-by")
         if sort_by is not None:
             view["sort_by"] = session_list_view.parse_sort(sort_by, "-s/--sort-by")
         if columns is not None:
@@ -688,6 +845,7 @@ def list_sessions(
                 "status": ("-t/--status", statuses),
                 "client": ("-c/--client", clients),
                 "host": ("-H/--host", hosts),
+                "repo": ("-r/--repo", repos),
                 "name": ("-n/--name", names),
             },
             view["filter"] if configured_filter else sql_filter or "",
@@ -786,9 +944,8 @@ def list_sessions(
                     continue
                 rows += _snapshot_rows(host, published)
                 notes.append(_snapshot_note(host, published.get("published_at"), now))
-    group = group_by or view["group_by"]
-    rows += connections
-    rows += [
+    group = view["group_by"]
+    canonical_rows = [
         session_list_view.Row(
             row.host,
             row.name,
@@ -797,19 +954,39 @@ def list_sessions(
             row.changed,
             row.relaunch,
             row.client_id,
+            row.repo,
         )
         if here.matches(row.host) and row.name in gone
         else row
         for row in _canonical_rows(here, wanted, worktrees, snapshot)
     ]
-    by_name: dict[str, session_list_view.Row] = {}
-    for row in rows:
-        by_name.setdefault(row.name, row)
+    peer_identities = {
+        (row.client, state.canonical_name(row.name).casefold())
+        for row in (*rows, *canonical_rows)
+        if not here.matches(row.host)
+    }
+    rows += [
+        conn for conn in connections if (conn.client, state.canonical_name(conn.name).casefold()) not in peer_identities
+    ]
+    rows += canonical_rows
+    by_host_title, by_title = _catalog_metadata(here, snapshot)
+    worktrees_by_title = {
+        state.canonical_name(name).casefold(): entry
+        for entry in worktrees
+        if isinstance(name := entry.get("session_name"), str) and name
+    }
+    enriched = [_enrich_row(row, here, by_host_title, by_title, worktrees_by_title) for row in rows]
+    deduped = _dedupe_rows(enriched)
     groups = session_list_view.arrange(
-        by_name.values(), local_host=local, group_by=group, sort_by=view["sort_by"], keep=keep
+        deduped,
+        local_host=local,
+        group_by=group,
+        sort_by=view["sort_by"],
+        keep=keep,
+        status_groups=view["status_groups"],
     )
     if groups:
-        shown = session_list_view.table(groups, group, view["columns"])
+        shown = session_list_view.table(groups, group, view["columns"], status_groups=view["status_groups"])
         output.table(shown.headers, shown.cells, repeat=shown.identity, titles=shown.titles)
     elif keep is not None:
         hint = "; -a/--all drops the [sessions_list] filter" if configured_filter else ""

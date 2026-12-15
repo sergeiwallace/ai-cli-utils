@@ -22,7 +22,7 @@ CLAUDE_RUNNING, CLAUDE_EXITED = "c-myproject-1", "c-myproject-4"
 CODEX_RUNNING, CODEX_EXITED = "cx-myproject-2", "cx-myproject-1"
 AGY_RUNNING, PI_UNKNOWN = "g-myproject-1", "p-myproject-1"
 EVERY = {CLAUDE_RUNNING, CLAUDE_EXITED, CODEX_RUNNING, CODEX_EXITED, AGY_RUNNING, PI_UNKNOWN}
-TITLE = re.compile(r"^(HOST|CLIENT|STATUS|RELAUNCH): ")
+TITLE = re.compile(r"^(ACTIVE|INACTIVE|(?:ACTIVITY|HOST|CLIENT|REPO|STATUS|RELAUNCH): )")
 
 
 @pytest.fixture
@@ -323,7 +323,7 @@ def test_given_sessions_of_each_client_when_listed_then_a_client_column_names_ea
     header, body = _table(_run("sessions", "list", "-g", "none"))
     clients = {row["SESSION"]: row["CLIENT"] for row in body}
 
-    assert header.split()[:3] == ["HOST", "CLIENT", "SESSION"]
+    assert header.split()[:4] == ["HOST", "CLIENT", "REPO", "SESSION"]
     assert clients[CLAUDE_RUNNING] == "Claude Code"
     assert clients[CODEX_RUNNING] == "Codex"
     assert clients[AGY_RUNNING] == "Antigravity"
@@ -345,8 +345,8 @@ def test_given_columns_that_reorder_the_grouping_column_when_listed_then_the_set
     header, body = _table(out)
 
     assert header.split() == ["SESSION", "STATUS", "HOST"]
-    assert [row["HOST"] for row in body] == [LOCAL, "", "", "", "", ""]
-    assert not _titles(out)
+    assert [row["HOST"] for row in body] == [LOCAL, "", "", LOCAL, "", ""]
+    assert _titles(out) == ["ACTIVE", "INACTIVE"]
 
 
 def test_given_columns_without_the_grouping_column_when_listed_then_no_column_is_added_and_groups_get_titles(mixed):
@@ -354,7 +354,7 @@ def test_given_columns_without_the_grouping_column_when_listed_then_no_column_is
     header, body = _table(out)
 
     assert header.split() == ["SESSION", "STATUS"]
-    assert _titles(out) == [f"HOST: {LOCAL}"]
+    assert _titles(out) == [f"ACTIVITY: active · HOST: {LOCAL}", f"ACTIVITY: inactive · HOST: {LOCAL}"]
     assert {row["SESSION"] for row in body} == EVERY
 
     out = _run("sessions", "list", "--columns", "name", "-g", "client")
@@ -396,7 +396,7 @@ def test_given_sort_directions_when_listed_then_each_key_sorts_its_way_and_the_o
         PI_UNKNOWN,
     ]
     assert order("-s", "changed")[0] == PI_UNKNOWN
-    assert order("-s", "status:desc,name")[:2] == [CLAUDE_EXITED, CODEX_EXITED]
+    assert order("-s", "status:desc,name")[:3] == [PI_UNKNOWN, CLAUDE_EXITED, CODEX_EXITED]
     assert order("-s", "cause,name") == [
         CLAUDE_RUNNING,
         CODEX_RUNNING,
@@ -410,7 +410,7 @@ def test_given_sort_directions_when_listed_then_each_key_sorts_its_way_and_the_o
 def test_given_group_by_client_when_listed_then_each_client_is_one_group_named_once(mixed):
     header, body = _table(_run("sessions", "list", "-g", "client"))
 
-    assert header.split()[:3] == ["HOST", "CLIENT", "SESSION"]
+    assert header.split()[:4] == ["HOST", "CLIENT", "REPO", "SESSION"]
     assert [row["CLIENT"] for row in body if row["CLIENT"]] == ["Antigravity", "Claude Code", "Codex", "Pi"]
     assert all(row["HOST"] == LOCAL for row in body)
 
@@ -435,7 +435,7 @@ def test_given_a_terminal_narrower_than_the_table_when_listed_then_columns_wrap_
 
     assert all(len(line) <= 60 for line in out.splitlines())
     assert len(headers) >= 2
-    assert headers[0].split()[:3] == ["HOST", "CLIENT", "SESSION"]
+    assert headers[0].split()[:4] == ["HOST", "CLIENT", "REPO", "SESSION"]
     assert all(line.split()[0] == "SESSION" for line in headers[1:])
     assert all(line.endswith(" \\") for line in headers[:-1])
     assert not headers[-1].endswith("\\")

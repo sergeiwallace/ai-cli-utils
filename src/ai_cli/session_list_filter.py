@@ -90,7 +90,7 @@ def flag_filter(field: str, values: Iterable[str], source: str) -> Predicate | N
     items = [item.strip() for value in values for item in value.split(",") if item.strip()]
     if not items:
         return None
-    if field in ("host", "name"):
+    if field in ("host", "name", "repo"):
         return _any([_glob(field, item) for item in items])
     return _any([_equals(field, item, source) for item in items])
 
