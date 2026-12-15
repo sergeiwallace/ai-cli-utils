@@ -260,15 +260,16 @@ def _send_os_notification(
 ) -> NotificationResult:
     """Fire one desktop notification through the configured command or the OS's own banner.
 
-    A non-empty ``command`` (``[notifications] command``) replaces the native banner on macOS
-    and Linux: it runs as ``command + [title, body]`` with ``{feature}`` in any element
-    replaced by ``feature``. A command that cannot be found posts nothing and is reported as a
-    failure; it never falls back to the native banner. Windows always raises its toast, where
-    ``url`` opens on click; elsewhere ``url`` is appended to the body as its last line.
+    A non-empty ``command`` (``[notifications] command``) replaces the native banner or toast on
+    every platform: it runs as ``command + [title, body]`` with ``{feature}`` in any element
+    replaced by ``feature`` and a leading ``~`` in its program expanded. A command that cannot be
+    found posts nothing and is reported as a failure; it never falls back to the native banner.
+    Without a command, Windows raises its toast, where ``url`` opens on click; every other path
+    appends ``url`` to the body as its last line.
     """
-    if url and sys.platform != "win32":
+    if url and (command or sys.platform != "win32"):
         body = f"{body}\n{url}"
-    if command and sys.platform != "win32":
+    if command:
         return _run_notification_command(command, feature, title, body)
     try:
         error = post_native_banner(title, body, url=url, app_id=app_id)
@@ -279,6 +280,7 @@ def _send_os_notification(
 
 def _run_notification_command(command: list[str], feature: str, title: str, body: str) -> NotificationResult:
     argv = [part.replace("{feature}", feature) for part in command]
+    argv[0] = str(Path(argv[0]).expanduser())
     if shutil.which(argv[0]) is None:
         return NotificationResult(channel="os", success=False, error=f"notification command not found: {argv[0]}")
     try:
@@ -298,12 +300,11 @@ def notify_desktop(
     """Post one desktop notification with the ``[notifications]`` config; ``None`` when nothing was due.
 
     ``macos_banner_only`` keeps a caller that has only ever bannered on macOS from starting to
-    post on Linux or Windows: there it posts only through a configured command, and Windows,
-    which ignores the command, gets nothing.
+    post on Linux or Windows: there it posts only through a configured command.
     """
     cfg = Notifier._load_config()
     command = cfg.get("command") or []
-    if macos_banner_only and sys.platform != "darwin" and (not command or sys.platform == "win32"):
+    if macos_banner_only and sys.platform != "darwin" and not command:
         return None
     return _send_os_notification(
         title, body, app_id=cfg.get("windows", {}).get("app_id", ""), feature=feature, command=command
