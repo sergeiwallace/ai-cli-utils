@@ -3,7 +3,7 @@ title: "Session registration retry after a transient failure"
 category: bug
 tags: [bug]
 status: complete
-source: "aido-stub"
+source: "tracked bug report"
 template_version: "bug-1.0.0"
 stub: false
 ---
