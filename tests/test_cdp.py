@@ -640,6 +640,29 @@ class TestCmdCdpStartLinuxDisplayEnv:
         assert "WAYLAND_DISPLAY=wayland-0" in err
         assert "DISPLAY=:0" in err
 
+    def test_given_browser_hands_off_to_running_profile_when_identity_capture_fails_then_error_explains_hand_off(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.poll.return_value = None
+        mock_proc.wait.return_value = 0
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path / "state"),
+            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
+            patch("subprocess.Popen", return_value=mock_proc),
+            patch("ai_cli.tunnel._write_process_identity", return_value=False),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            _cmd_cdp_start(9222, True, {})
+
+        assert exc_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "browser exited with status 0" in err
+        assert "handed off to a Chrome already running on this profile" in err
+
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux display-env resolution only applies on Linux")
 class TestCdpStartRealChromeBoundary:
