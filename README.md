@@ -1006,8 +1006,10 @@ prompt runs on the local terminal for remote `-R` launches as well. Without a te
 there is no one to ask, so a refused or
 unknown name exits 2: `ai c -N NAME --allow-name` answers yes to either question
 without asking, and `ai add-name NAME` (with `--allow-word` for a dictionary word) adds
-one first. A name held by another session, one edit from a held name, a repo or host
-alias, or outside the limits is refused whatever the flags.
+one first. A name held by another session, a repo or host alias, or outside the limits
+is refused whatever the flags. A name one edit from a held name is refused too, unless the
+owner approved it with `ai add-name --owner-approved NAME`, which keeps it in the published
+`keep_names`.
 
 Settings live in `[session_names]` in `config.toml`. A new config file ships every
 key there commented out, so the shared registry's `[hosts.<host id>]` and

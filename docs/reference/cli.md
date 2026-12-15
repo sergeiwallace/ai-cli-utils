@@ -186,6 +186,7 @@ Arguments:
 |---|---|---|---|
 | `-r` | `--reason` | `TEXT` | Why the name is added, recorded with it |
 | `-w` | `--allow-word` |  | Add the name even when it is an English dictionary word, keeping it in the published keep_names |
+| `-o` | `--owner-approved` |  | Keep the owner-approved name in the published keep_names, so a launch may choose it even one edit from a held name |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai adopt-session

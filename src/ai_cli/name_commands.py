@@ -113,11 +113,19 @@ def sync_names_command(dry_run: bool) -> None:
     is_flag=True,
     help="Add the name even when it is an English dictionary word, keeping it in the published keep_names",
 )
-def add_name_command(name: str, reason: str | None, allow_word: bool) -> None:
+@click.option(
+    "-o",
+    "--owner-approved",
+    is_flag=True,
+    help="Keep the owner-approved name in the published keep_names, so a launch may choose it even one edit from a held name",
+)
+def add_name_command(name: str, reason: str | None, allow_word: bool, owner_approved: bool) -> None:
     registry = open_registry()
     value = name.lower()
     try:
-        added = reg.add_name(registry, value, added_by=_added_by(), reason=reason, allow_word=allow_word)
+        added = reg.add_name(
+            registry, value, added_by=_added_by(), reason=reason, allow_word=allow_word, owner_approved=owner_approved
+        )
     except reg.RegistryError as exc:
         _fail(exc)
         return
