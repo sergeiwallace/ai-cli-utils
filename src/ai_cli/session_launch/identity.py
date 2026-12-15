@@ -791,14 +791,18 @@ def _check_reserved_client(
         _naming_exit(reporter, str(exc), 2)
 
 
-def _check_launch_title(engine: str, title: str, naming_prefix: str, reporter: LaunchReporter) -> None:
+def _check_launch_title(
+    engine: str, title: str, naming_prefix: str, reporter: LaunchReporter, *, legacy_attach: bool = False
+) -> None:
     """Verify a resolved existing title before attaching or launching it."""
     clean = _session._slot_name(title, naming_prefix)
     if clean and not _session._is_explicit_slot(clean):
-        _check_launch_name(engine, clean.rsplit("-", 1)[-1], reporter)
+        _check_launch_name(engine, clean.rsplit("-", 1)[-1], reporter, legacy_attach=legacy_attach)
 
 
-def _check_launch_name(engine: str, name: str, reporter: LaunchReporter, *, claim: bool = False) -> None:
+def _check_launch_name(
+    engine: str, name: str, reporter: LaunchReporter, *, claim: bool = False, legacy_attach: bool = False
+) -> None:
     from .. import name_registry as _names
 
     try:
@@ -808,7 +812,9 @@ def _check_launch_name(engine: str, name: str, reporter: LaunchReporter, *, clai
     if discovery.registry is None:
         _naming_exit(reporter, f"cannot establish ownership of {name}: {discovery.reason}", 2)
     snapshot = _read_launch_registry(discovery.registry, reporter)
-    _check_reserved_client(snapshot, name, engine, "", _session_naming.host_id(), reporter, claim=claim)
+    _check_reserved_client(
+        snapshot, name, engine, "", _session_naming.host_id(), reporter, claim=claim or legacy_attach
+    )
 
 
 def _reattach_title(
