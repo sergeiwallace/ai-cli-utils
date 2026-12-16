@@ -622,14 +622,8 @@ def _dispatch_internal(argv: list[str]) -> None:
         def forwarded_value(flag: str) -> str:
             return forwarded[forwarded.index(flag) + 1] if flag in forwarded[:-1] else ""
 
-        from .session_title import CLIENTS
-
-        engine = forwarded[0] if forwarded and forwarded[0] in CLIENTS else ""
-        custom = forwarded_value("--name")
-        if engine and custom:
-            _session_identity._check_launch_name(engine, custom.lower(), _launch_reporter.active(), claim=True)
         session_id = _chief_launch._running_chief_session(
-            forwarded_value("--machine-key"), forwarded_value("--fm-home"), custom
+            forwarded_value("--machine-key"), forwarded_value("--fm-home"), _session_identity._chief_name(forwarded)
         )
         if not session_id:
             sys.exit(1)

@@ -1415,7 +1415,7 @@ def check_reserved_client(
         if not isinstance(row, dict) or row.get("token") != name or not isinstance(row.get("machine"), str):
             raise HandChosenRefusedError("ownership", f"cannot establish ownership of {name}: invalid registry row")
         if row.get("kind") == "spare" and owner is None:
-            if claim and here.holds(row) and row.get("state") == "active":
+            if claim and here.holds(row) and row.get("state") in ("active", QUARANTINED):
                 return row
         elif (
             row.get("kind") in ("session", "label")

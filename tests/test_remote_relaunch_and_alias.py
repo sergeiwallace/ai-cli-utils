@@ -9,6 +9,7 @@ import pytest
 from conftest import run_cli
 
 from ai_cli import config, main, session_commands, session_enrol, session_naming
+from ai_cli.session_launch import identity as session_identity
 from ai_cli.session_launch import launch as session_launch
 
 
@@ -219,6 +220,7 @@ def test_given_inferred_project_when_remote_allocator_resumes_stopped_worktree_t
     monkeypatch.setattr(main._session, "_tmux_session_names", list)
     monkeypatch.setattr(main._session, "resolve_session", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(session_naming, "host_id", lambda: "remote-host")
+    monkeypatch.setattr(session_identity, "_check_launch_title", lambda *_args, **_kwargs: None)
     inferred = session_launch._infer_remote_project_from_name("rb-box-alpha", resume=True)
     assert inferred == "repo-b"
     prefix = config.resolve_project_prefix_by_name(inferred)

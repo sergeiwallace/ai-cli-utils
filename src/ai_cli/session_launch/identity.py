@@ -819,6 +819,17 @@ def _check_launch_name(
     )
 
 
+def _chief_name(forwarded: list[str]) -> str:
+    """The ``--name`` a forwarded chief launch carries, after the client-ownership check."""
+    from .. import launch_reporter
+    from ..session_title import CLIENTS
+
+    custom = forwarded[forwarded.index("--name") + 1] if "--name" in forwarded[:-1] else ""
+    if forwarded and forwarded[0] in CLIENTS and custom:
+        _check_launch_name(forwarded[0], custom.lower(), launch_reporter.active(), claim=True)
+    return custom
+
+
 def _reattach_title(
     engine: str,
     naming_prefix: str,
