@@ -1,7 +1,10 @@
 """A resumed thread keeps its latest model and effort unless explicitly overridden."""
 
 import json
+import sys
 from unittest.mock import patch
+
+import pytest
 
 from ai_cli import codex_session
 from ai_cli.session_launch import engine_command, terminal
@@ -36,6 +39,7 @@ def test_given_thread_history_when_bare_resuming_then_latest_model_and_effort_ar
     assert 'model_reasoning_effort="high"' in result
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Codex writer exec is deliberately refused on Windows")
 def test_given_thread_history_when_tmux_resuming_then_explicit_model_wins(tmp_path, monkeypatch):
     home = tmp_path / "codex"
     path = home / "sessions" / "rollout-11111111-1111-1111-1111-111111111111.jsonl"
