@@ -22,6 +22,7 @@ from .. import session_registry as _session_registry
 from ..launch_reporter import LaunchReporter
 from ..output import Tag
 from . import agy_once as _agy_once
+from . import alias_guard as _alias_guard
 from . import claude_resume as _claude_resume
 
 #: The launch override for a partial migration. Per invocation only: never read from
@@ -233,6 +234,9 @@ def _resolve_session_identity(
                 return True
         return False
 
+    _refuse_alias_names(
+        engine, naming, _session._slot_name(name, naming_prefix), False, reporter, repo_alias, host_alias
+    )
     try:
         flag = naming.label_flag
     except click.UsageError as exc:
@@ -449,6 +453,7 @@ def _held_title(engine: str, naming_prefix: str, clean: str, reporter: LaunchRep
 
     if _session._is_explicit_slot(clean):
         return None, None
+    _alias_guard.refuse_alias_name(engine, clean, reporter)
     discovery = _names.discover()
     registry = discovery.registry
     if registry is None:
@@ -819,6 +824,14 @@ def _check_launch_name(
     )
 
 
+def _refuse_alias_names(
+    engine: str, naming, name: str, probe: bool, reporter: LaunchReporter, repo_alias: str, host_alias: str
+) -> None:
+    """Refuse a ``--name`` or a positional NAME that carries a repo alias."""
+    for value in ((naming.custom if naming else "") or "", name.partition("-")[2] if probe else name):
+        _alias_guard.refuse_alias_name(engine, value, reporter, repo_alias, host_alias=host_alias)
+
+
 def _chief_name(forwarded: list[str]) -> str:
     """The ``--name`` a forwarded chief launch carries, after the client-ownership check."""
     from .. import launch_reporter
@@ -826,6 +839,10 @@ def _chief_name(forwarded: list[str]) -> str:
 
     custom = forwarded[forwarded.index("--name") + 1] if "--name" in forwarded[:-1] else ""
     if forwarded and forwarded[0] in CLIENTS and custom:
+        with contextlib.suppress(_session_naming.NamingConventionError):
+            _alias_guard.refuse_alias_name(
+                forwarded[0], custom, launch_reporter.active(), _session_naming.registered_repo_alias(Path.cwd())
+            )
         _check_launch_name(forwarded[0], custom.lower(), launch_reporter.active(), claim=True)
     return custom
 
