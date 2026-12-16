@@ -3,6 +3,7 @@
 import shlex
 import shutil
 import subprocess
+import sys
 from itertools import permutations
 from pathlib import Path
 from types import SimpleNamespace
@@ -300,6 +301,7 @@ def test_given_its_own_registered_name_when_resumed_remotely_then_it_uses_the_sa
     assert launches.fleet.tip() == before
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="boot relaunch is supported on macOS and Linux")
 def test_given_another_clients_name_when_replayed_then_it_refuses(launches, monkeypatch):
     reserve(launches.fleet, NAME, "agy")
     session = f"cx-{STEM}-{NAME}"
