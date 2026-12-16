@@ -70,8 +70,22 @@ def _capture_process_identity(pid: int, port: int) -> _ManagedProcessIdentity | 
     return _ManagedProcessIdentity(_PROCESS_STATE_VERSION, pid, create_time, executable, command, port)
 
 
+_IDENTITY_CAPTURE_WINDOW_SECONDS = 2.0
+_IDENTITY_CAPTURE_POLL_SECONDS = 0.02
+
+
+def _capture_process_identity_after_exec(pid: int, port: int) -> _ManagedProcessIdentity | None:
+    """Capture the identity once exec has finished: a process read right after Popen can report an empty argv."""
+    deadline = time.monotonic() + _IDENTITY_CAPTURE_WINDOW_SECONDS
+    while True:
+        identity = _capture_process_identity(pid, port)
+        if identity is not None or time.monotonic() >= deadline or not _pid_alive(pid):
+            return identity
+        time.sleep(_IDENTITY_CAPTURE_POLL_SECONDS)
+
+
 def _write_process_identity(path: Path, pid: int, port: int) -> bool:
-    identity = _capture_process_identity(pid, port)
+    identity = _capture_process_identity_after_exec(pid, port)
     if identity is None:
         return False
     payload = asdict(identity)
