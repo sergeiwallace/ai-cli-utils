@@ -359,3 +359,44 @@ def test_given_two_clients_claiming_a_name_when_the_first_push_loses_then_only_t
     launches.started.assert_not_called()
     launches.process.assert_not_called()
     launches.tmux_create.assert_not_called()
+
+
+@pytest.mark.parametrize(("engine", "client"), CLIENTS.items())
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "remote"])
+@pytest.mark.parametrize("value", [f"{REPO}-zed", f"zed-{REPO}", REPO])
+@pytest.mark.parametrize("flag", [False, True], ids=["positional", "name-flag"])
+def test_given_a_name_carrying_a_repo_alias_when_launched_then_it_refuses_with_the_p_command(
+    launches, engine, client, remote, value, flag
+):
+    before = launches.fleet.tip()
+    argv = ["ai", engine, "-N", value] if flag else ["ai", engine, value]
+
+    code, out, err = run_cli([*argv, "-p", REPO, "-b", "-D", *(["-R"] if remote else [])], launches.config)
+
+    assert code == 2, out + err
+    assert f"contains the repo alias '{REPO}'" in err
+    assert f"ai {engine} -p {REPO}" in err
+    launches.started.assert_not_called()
+    launches.handoff.assert_not_called()
+    launches.process.assert_not_called()
+    assert launches.fleet.tip() == before
+
+
+@pytest.mark.parametrize(("engine", "client"), CLIENTS.items())
+def test_given_a_name_carrying_a_repo_alias_when_resumed_then_it_refuses_with_the_p_command(launches, engine, client):
+    code, out, err = run_cli(["ai", engine, "-r", f"zed-{REPO}", "-p", REPO, "-b", "-D"], launches.config)
+
+    assert code == 2, out + err
+    assert f"ai {engine} -p {REPO}" in err
+    launches.started.assert_not_called()
+    launches.process.assert_not_called()
+
+
+@pytest.mark.parametrize("engine", ["c", "cx", "g", "p"])
+def test_given_a_name_carrying_a_repo_alias_when_a_chief_launch_forwards_it_then_it_refuses(launches, engine):
+    from ai_cli.session_launch import identity
+
+    with pytest.raises(SystemExit) as raised:
+        identity._chief_name([engine, "--name", f"{REPO}-zed"])
+
+    assert raised.value.code == 2
