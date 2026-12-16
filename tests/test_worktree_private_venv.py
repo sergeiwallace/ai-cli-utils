@@ -12,6 +12,7 @@ These tests drive the real ``create_worktree`` against real repositories, with a
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -228,8 +229,10 @@ def test_given_uv_sync_fails_when_a_session_worktree_is_created_then_the_launch_
     assert "[worktree] venv" in message
 
 
-def test_given_no_uv_on_path_when_a_session_worktree_is_created_then_the_launch_says_how_to_continue(repo, monkeypatch):
-    monkeypatch.setenv("PATH", os.pathsep.join(_git_dirs()))
+def test_given_no_uv_on_path_when_a_session_worktree_is_created_then_the_launch_says_how_to_continue(
+    repo, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("PATH", _git_only_dir(tmp_path))
 
     with pytest.raises(RuntimeError) as raised:
         create_worktree("myproject-tst-1", repo_root=repo)
@@ -238,14 +241,14 @@ def test_given_no_uv_on_path_when_a_session_worktree_is_created_then_the_launch_
     assert '[worktree] venv = "link"' in str(raised.value)
 
 
-def _git_dirs() -> list[str]:
-    """PATH entries that hold git but no uv, so the launch can still run git."""
-    dirs = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if entry and (Path(entry) / ("git.exe" if sys.platform == "win32" else "git")).exists():
-            if not any((Path(entry) / name).exists() for name in ("uv", "uv.exe", "uv.cmd")):
-                dirs.append(entry)
-    return dirs
+def _git_only_dir(tmp_path: Path) -> str:
+    """A PATH holding git and nothing else, so no uv installed beside git can be found."""
+    only = tmp_path / "git-only-bin"
+    only.mkdir()
+    git = shutil.which("git")
+    assert git is not None
+    (only / Path(git).name).symlink_to(git)
+    return str(only)
 
 
 def test_given_venv_link_configured_when_a_session_worktree_is_created_then_it_shares_main(repo, fake_uv):
