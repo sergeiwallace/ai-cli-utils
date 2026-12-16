@@ -1439,7 +1439,23 @@ def check_reserved_client(
     reason = f"no row establishes ownership for {client}"
     if row is not None:
         reason = f"{name} is held by {snapshot.holder(name)}"
+    else:
+        reason += f". {_unregistered_fix(name, client, repo_alias)}"
     raise HandChosenRefusedError("ownership", f"cannot establish ownership of {name}: {reason}")
+
+
+def _unregistered_fix(name: str, client: str, repo_alias: str) -> str:
+    """The two commands that settle a name no row owns: adopt the existing session, or launch fresh."""
+    from . import session_title
+
+    short = next((key for key, value in session_title.CLIENTS.items() if value == client), client)
+    adopt_engine = {"claude-code": "claude", "codex": "cx"}.get(client, client)
+    repo = repo_alias or "REPO"
+    return (
+        f"To resume the existing session, register it first: `ai adopt-session SELECTOR -e {adopt_engine} "
+        f"-r REPO_ROOT -m {name} -n` (remove -n to apply). "
+        f"To start a new session instead, run `ai {short} -p {repo}`."
+    )
 
 
 def check_hand_chosen(
