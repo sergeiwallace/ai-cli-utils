@@ -31,6 +31,7 @@ _PROCESS_STATE_VERSION = 1
 CDP_ATTESTATION_SCHEMA = "ai-cli-cdp-launch-v1"
 CDP_DEFAULT_PROFILE_DIRECTORY = "Default"
 CDP_PROFILE_SENTINEL_NAME = "ai-cli-cdp-sentinel"
+CDP_START_REFUSAL_NAME = "cdp-start-refused.json"
 _X11_SOCKET_DIR = Path("/tmp/.X11-unix")
 
 
@@ -448,6 +449,87 @@ def _linux_display_env(x11_socket_dir: Path | None = None) -> dict[str, str]:
     return env
 
 
+_COOKIE_BACKUP_KEEP = 7
+_SECRET_SERVICE_PROBE_TIMEOUT = 5.0
+
+
+def _keyring_problem(env: dict[str, str]) -> str | None:
+    """Return why Chrome could not read its cookie key on this Linux session, else None.
+
+    Chrome keeps the key that encrypts a profile's cookies in the session secret service.
+    A launch that cannot reach it (no session bus, a locked or absent default collection)
+    cannot decrypt the cookies already on disk and discards every one of them, which signs
+    the user out of every site. A fresh start must therefore fail closed with the cause.
+    """
+    runtime = resolve_base_dir("XDG_RUNTIME_DIR", Path(f"/run/user/{os.getuid()}"))
+    bus = env.get("DBUS_SESSION_BUS_ADDRESS") or os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
+    if not bus and not (runtime / "bus").exists():
+        return f"the session bus is not reachable (no DBUS_SESSION_BUS_ADDRESS and no {runtime / 'bus'})"
+    busctl = shutil.which("busctl")
+    if busctl is None:
+        return None
+    probe_env = {**os.environ, **env}
+    try:
+        result = subprocess.run(
+            [
+                busctl,
+                "--user",
+                "get-property",
+                "org.freedesktop.secrets",
+                "/org/freedesktop/secrets/aliases/default",
+                "org.freedesktop.Secret.Collection",
+                "Locked",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_SECRET_SERVICE_PROBE_TIMEOUT,
+            env=probe_env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"the secret service did not answer ({type(exc).__name__})"
+    if result.returncode != 0:
+        return "the default secret collection is not available on the session bus"
+    if result.stdout.split()[-1:] == ["true"]:
+        return "the default secret collection is locked"
+    return None
+
+
+def _record_start_refusal(state_dir: Path, problem: str) -> None:
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        record = {"refused_at": datetime.now(UTC).isoformat(), "cause": problem}
+        (state_dir / CDP_START_REFUSAL_NAME).write_text(json.dumps(record), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_start_refusal(state_dir: Path) -> None:
+    (state_dir / CDP_START_REFUSAL_NAME).unlink(missing_ok=True)
+
+
+def _snapshot_profile_cookies(user_data_dir: Path, profile_name: str, backup_root: Path) -> Path | None:
+    """Copy the profile's cookie store and key metadata aside before a start, keeping the newest few."""
+    sources = [user_data_dir / profile_name / "Cookies", user_data_dir / profile_name / "Network" / "Cookies"]
+    present = [src for src in sources if src.is_file()]
+    if not present:
+        return None
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    target = backup_root / stamp
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for src in present:
+            shutil.copy2(src, target / ("Network-Cookies" if src.parent.name == "Network" else "Cookies"))
+        local_state = user_data_dir / "Local State"
+        if local_state.is_file():
+            shutil.copy2(local_state, target / "Local State")
+        for stale in sorted(p for p in backup_root.iterdir() if p.is_dir())[:-_COOKIE_BACKUP_KEEP]:
+            shutil.rmtree(stale, ignore_errors=True)
+    except OSError:
+        return None
+    return target
+
+
 def cdp_attestation_path(state_dir: Path, port: int) -> Path:
     """Return the path to the ``ai-cli-cdp-launch-v1`` attestation file for *port*."""
     return state_dir / f"cdp-{port}.attestation.json"
@@ -651,6 +733,21 @@ def _cmd_cdp_start(
     except (ValueError, OSError) as exc:
         _out.error(Tag.TUNNEL, "start", str(exc))
         sys.exit(1)
+    launch_env = _linux_display_env()
+    if sys.platform.startswith("linux") and cdp_cfg.get("keyring_preflight", True):
+        if (user_data_dir / profile_name / "Cookies").exists() or (user_data_dir / profile_name / "Network").exists():
+            problem = _keyring_problem(launch_env)
+            if problem:
+                _record_start_refusal(state_dir, problem)
+                _out.error(
+                    Tag.TUNNEL,
+                    "start",
+                    f"refusing to start Chrome: {problem}. Chrome would discard every cookie it cannot "
+                    "decrypt and sign the profile out of every site. Fix the session, then run the command again.",
+                )
+                sys.exit(1)
+    _clear_start_refusal(state_dir)
+    _snapshot_profile_cookies(user_data_dir, profile_name, state_dir / "cookie-backups")
     _clear_stale_singleton_lock(user_data_dir)
     if not _write_profile_sentinel(sentinel_path, port=port, profile_directory=profile_name):
         _out.error(Tag.TUNNEL, "start", f"could not write CDP profile sentinel at {sentinel_path}")
@@ -673,6 +770,11 @@ def _cmd_cdp_start(
     ]
     if incognito:
         chrome_args.append("--incognito")
+    elif cdp_cfg.get("restore_session", True):
+        chrome_args.append("--restore-last-session")
+    password_store = cdp_cfg.get("password_store")
+    if password_store:
+        chrome_args.append(f"--password-store={password_store}")
 
     state_dir.mkdir(parents=True, exist_ok=True)
     pid: int | None = None
@@ -688,7 +790,7 @@ def _cmd_cdp_start(
         popen_env = None
         if sys.platform.startswith("linux"):
             chrome_args.append(f"--class={cdp_cfg.get('wm_class', 'cdp-chrome')}")
-            popen_env = {**os.environ, **_linux_display_env()}
+            popen_env = {**os.environ, **launch_env}
         proc = subprocess.Popen(
             [chrome, *chrome_args],
             start_new_session=True,
