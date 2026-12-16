@@ -15,6 +15,7 @@ from .. import retry as _retry
 from ..launch_logging import AGENT_DIAGNOSTIC_ENV, REMOTE_DIAGNOSTIC_ENV
 from ..launch_reporter import LaunchReporter
 from ..output import Tag
+from . import alias_guard as _alias_guard
 from . import engine_command as _engine_command
 
 # Probe run on the remote host's OWN default login shell (never assumed to be
@@ -264,6 +265,11 @@ def _request_remote_session_allocation(
     (``<engine>-r-<ai_name>``). Both are attachable identities; only a fresh slot
     is always ``-r-``.
     """
+    custom = naming_args[naming_args.index("--name") + 1] if "--name" in naming_args[:-1] else ""
+    for value in (custom, name):
+        _alias_guard.refuse_alias_name(
+            engine, value, _launch_reporter.active(), project_prefix, host_alias=_alias_guard.ANY_HOST
+        )
     remote_command = (
         'export PATH="$HOME/.local/bin:$PATH"; '
         f"ai internal allocate-session-name {shlex.quote(engine)} {shlex.quote(project_prefix)} {shlex.quote(name)}"
