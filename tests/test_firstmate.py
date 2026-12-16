@@ -1786,7 +1786,12 @@ class TestExplicitChiefName:
             expected = f"hub-{holder_alias}-fm-ada"
 
             def import_current_spelling(snapshot):
-                row = {**snapshot.rows["ada"], "label": "fm", "title": expected}
+                row = {
+                    **snapshot.rows["ada"],
+                    "label": "fm",
+                    "title": expected,
+                    "session_id": name_registry.new_session_id(),
+                }
                 return name_registry.Change({"names/fm-ada.json": name_registry.checked_row(row)}, "Import chief")
 
             chief_names.registry.transact(import_current_spelling)
