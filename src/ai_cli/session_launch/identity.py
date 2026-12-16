@@ -285,7 +285,9 @@ def _resolve_session_identity(
     snapshot = None
     if clean and not _session._is_explicit_slot(clean) and not naming.custom:
         snapshot = _read_launch_registry(registry, reporter)
-    name_set = _names.known_names(registry)
+    with reporter.phase("session", "reading the name registry") as read_phase:
+        name_set = _names.known_names(registry)
+        read_phase.outcome(f"name registry read, {len(name_set)} names")
     if snapshot is not None:
         name_set |= snapshot.available
         name_set |= {
