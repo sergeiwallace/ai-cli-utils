@@ -11,6 +11,7 @@ Note: the Gemini CLI was deprecated; `ai g` now launches the Antigravity CLI (ag
 
 ### Added
 
+- `[cdp] binary_paths` lists Chrome builds in preference order; the first path that exists is used, so a host can prefer one build and keep another as the fallback. `binary_path` still pins a single binary.
 - `ai pr-sweep` lists every open pull request in the organization that has been open past an age
   (24 hours by default), routes each to the session `fleet-liveness route --repo` names for its
   repository and messages that session. A PR no session owns is reported to `--alert-target` (or `AI_PR_SWEEP_ALERT_TARGET`), and the

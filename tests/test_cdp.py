@@ -140,6 +140,24 @@ def test_given_cdp_identity_stub_when_compared_to_real_writer_then_shape_matches
 # ---------------------------------------------------------------------------
 
 
+class TestFindChromeBinaryOrderedPaths:
+    def test_given_ordered_binary_paths_when_finding_the_binary_then_first_existing_wins(self, tmp_path):
+        """A host prefers one Chrome build and keeps another as the fallback."""
+        preferred = tmp_path / "google-chrome"
+        fallback = tmp_path / "chrome-for-testing"
+        fallback.write_text("")
+        config = {"cdp": {"binary_paths": [str(preferred), str(fallback)]}}
+        assert _find_chrome_binary(config) == str(fallback)
+        preferred.write_text("")
+        assert _find_chrome_binary(config) == str(preferred)
+
+    def test_given_no_ordered_path_exists_when_finding_the_binary_then_auto_detection_runs(self, tmp_path):
+        config = {"cdp": {"binary_paths": [str(tmp_path / "nothere")]}}
+        with patch("shutil.which", side_effect=lambda c: "/usr/bin/chromium" if c == "chromium" else None):
+            with patch.object(sys, "platform", "linux"):
+                assert _find_chrome_binary(config) == "/usr/bin/chromium"
+
+
 class TestFindChromeBinary:
     def test_given_installed_browsers_when_finding_the_binary_then_each_resolves_as_tabled(self, tmp_path):
         """A configured path wins when it exists. Edge is appended last on every platform,

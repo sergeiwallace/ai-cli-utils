@@ -590,6 +590,8 @@ boot = false
 [cdp]
 ## Chrome/Chromium binary path for CDP debug server (auto-detected if not set)
 # binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+## Ordered fallback list instead of one pin: the first path that exists is used (ignored when binary_path is set).
+# binary_paths = ["/usr/bin/google-chrome", "~/.local/share/chrome-for-testing/chrome/linux-152.0.7977.64/chrome-linux64/chrome"]
 ## Persistent Chrome profile directory for CDP sessions (default below)
 # profile_dir = "~/.local/share/ai-cli-utils/chrome-profiles/automation"
 ## Port `ai cdp start` opens when -p/--port is not given.
