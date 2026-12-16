@@ -465,7 +465,7 @@ def _held_title(engine: str, naming_prefix: str, clean: str, reporter: LaunchRep
     positional = session_title.Positional("title", clean, token)
     if row is not None:
         snapshot = replace(snapshot, rows={**snapshot.rows, token: row})
-    chief_slots = _firstmate.named_slot_spellings(positional.value, positional.name) if firstmate else ()
+    chief_slots = _firstmate.named_slot_spellings(positional.value, token) if firstmate else ()
     return _title_held_here(snapshot, naming_prefix, positional, host, chief_slots=chief_slots), positional
 
 
