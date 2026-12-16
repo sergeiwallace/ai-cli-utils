@@ -1758,3 +1758,16 @@ class TestCdpStartKeepsSignIns:
         remaining = sorted(path.name for path in backup_root.iterdir())
         assert len(remaining) == 7
         assert remaining[0] == "20260104T000000Z"
+
+    def test_given_a_refused_start_when_started_again_after_the_fix_then_the_refusal_record_is_cleared(
+        self, tmp_path, profile
+    ):
+        with pytest.raises(SystemExit):
+            self._start(tmp_path, profile, keyring_problem="the default secret collection is locked")
+        record = json.loads((tmp_path / "cdp-start-refused.json").read_text())
+        assert record["cause"] == "the default secret collection is locked"
+        assert record["refused_at"]
+
+        self._start(tmp_path, profile)
+
+        assert not (tmp_path / "cdp-start-refused.json").exists()

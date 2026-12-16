@@ -31,6 +31,7 @@ _PROCESS_STATE_VERSION = 1
 CDP_ATTESTATION_SCHEMA = "ai-cli-cdp-launch-v1"
 CDP_DEFAULT_PROFILE_DIRECTORY = "Default"
 CDP_PROFILE_SENTINEL_NAME = "ai-cli-cdp-sentinel"
+CDP_START_REFUSAL_NAME = "cdp-start-refused.json"
 _X11_SOCKET_DIR = Path("/tmp/.X11-unix")
 
 
@@ -494,6 +495,19 @@ def _keyring_problem(env: dict[str, str]) -> str | None:
     return None
 
 
+def _record_start_refusal(state_dir: Path, problem: str) -> None:
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        record = {"refused_at": datetime.now(UTC).isoformat(), "cause": problem}
+        (state_dir / CDP_START_REFUSAL_NAME).write_text(json.dumps(record), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_start_refusal(state_dir: Path) -> None:
+    (state_dir / CDP_START_REFUSAL_NAME).unlink(missing_ok=True)
+
+
 def _snapshot_profile_cookies(user_data_dir: Path, profile_name: str, backup_root: Path) -> Path | None:
     """Copy the profile's cookie store and key metadata aside before a start, keeping the newest few."""
     sources = [user_data_dir / profile_name / "Cookies", user_data_dir / profile_name / "Network" / "Cookies"]
@@ -724,6 +738,7 @@ def _cmd_cdp_start(
         if (user_data_dir / profile_name / "Cookies").exists() or (user_data_dir / profile_name / "Network").exists():
             problem = _keyring_problem(launch_env)
             if problem:
+                _record_start_refusal(state_dir, problem)
                 _out.error(
                     Tag.TUNNEL,
                     "start",
@@ -731,6 +746,7 @@ def _cmd_cdp_start(
                     "decrypt and sign the profile out of every site. Fix the session, then run the command again.",
                 )
                 sys.exit(1)
+    _clear_start_refusal(state_dir)
     _snapshot_profile_cookies(user_data_dir, profile_name, state_dir / "cookie-backups")
     _clear_stale_singleton_lock(user_data_dir)
     if not _write_profile_sentinel(sentinel_path, port=port, profile_directory=profile_name):
