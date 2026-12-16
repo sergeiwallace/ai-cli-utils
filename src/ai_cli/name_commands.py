@@ -828,6 +828,28 @@ def import_names_command(from_ref: str | None, dry_run: bool, inventories: tuple
 
 
 @click.command(
+    "assign-session-ids",
+    help=(
+        "Session names: give every existing registry row the current row schema and a permanent session id, "
+        "in one transaction; a second run finds nothing to assign"
+    ),
+)
+@click.option("-d", "--dry-run", is_flag=True, help="List the rows that would change and write nothing")
+def assign_session_ids_command(dry_run: bool) -> None:
+    registry = open_registry(read_only=dry_run)
+    try:
+        tokens = reg.assign_session_ids(registry, dry_run=dry_run)
+    except reg.RegistryError as exc:
+        _fail(exc)
+        return
+    if not tokens:
+        _out.emit(Tag.NAMES, "load", "nothing to assign: every row already has its session id")
+        return
+    head = "dry run: would assign session ids to" if dry_run else "assigned session ids to"
+    _out.emit(Tag.NAMES, "apply", f"{head} {len(tokens)} rows: {', '.join(tokens)}")
+
+
+@click.command(
     "seed-name-verdicts",
     help=(
         "Session names: apply the owner's approvals from a seed file, after checking it part by part against "
@@ -1293,6 +1315,7 @@ COMMANDS = (
     set_name_writes_command,
     freeze_names_command,
     import_names_command,
+    assign_session_ids_command,
     seed_name_verdicts_command,
     list_migrations_command,
     resolve_name_command,

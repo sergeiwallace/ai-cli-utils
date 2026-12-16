@@ -145,3 +145,28 @@ def test_given_an_unknown_policy_when_reserving_a_label_then_the_git_registry_re
         reg.reserve_label(fleet.registry, SLOT, "review-demo")
 
     assert fleet.tip() == before
+
+
+@pytest.mark.registry_backends("git")
+def test_given_rows_from_before_session_ids_when_assigned_then_each_gets_one_in_a_single_commit(fleet):
+    _claim(fleet.registry, "cleo")
+    reg.reserve_label(fleet.registry, SLOT, "review-demo")
+    old = {
+        token: {key: value for key, value in {**row, "schema": 1}.items() if key != "session_id"}
+        for token, row in fleet.rows().items()
+    }
+    change = reg.Change({reg.row_path(token): reg.encode_json(row) for token, row in old.items()}, "old rows")
+    fleet.registry._push(fleet.registry._commit(fleet.registry.snapshot().tip, change))
+    before = fleet.tip()
+
+    assert reg.assign_session_ids(fleet.registry, dry_run=True) == sorted(old)
+    assert fleet.tip() == before
+    assigned = reg.assign_session_ids(fleet.registry)
+
+    rows = fleet.rows()
+    assert assigned == sorted(old)
+    assert len({row["session_id"] for row in rows.values()}) == len(old)
+    for row in rows.values():
+        assert row["schema"] == 2
+        _assert_uuid4(row["session_id"])
+    assert reg.assign_session_ids(fleet.registry) == []

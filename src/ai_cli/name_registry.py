@@ -704,6 +704,9 @@ class Registry:
         """
         raise NotImplementedError
 
+    def prepare_session_ids(self) -> None:
+        """Bring the store's own schema to the row schema that carries session ids; the git tree needs none."""
+
     def find_names(self, filters: dict[str, str | None]) -> list[dict]:
         """The pool names matching every filter, from one query; only a database registry has one."""
         raise WriteRefusedError("searching names needs the database registry; this one is a git tree")
@@ -1994,6 +1997,35 @@ def known_names(registry: Registry | None) -> frozenset[str]:
         if isinstance(row, dict) and row.get("kind") in ("session", "spare")
     }
     return frozenset(names)
+
+
+def pending_session_ids(rows: dict[str, dict]) -> dict[str, dict]:
+    """The rows that are not yet at the current row schema with an id, each already upgraded."""
+    upgraded: dict[str, dict] = {}
+    for token, row in sorted(rows.items()):
+        wanted = {**dict.fromkeys(ROW_FIELDS), **row, "schema": ROW_SCHEMA}
+        if row.get("kind") != "spare" and not wanted.get("session_id"):
+            wanted["session_id"] = new_session_id()
+        if wanted != row:
+            upgraded[token] = wanted
+    return upgraded
+
+
+def assign_session_ids(registry: Registry, *, dry_run: bool = False) -> list[str]:
+    """Give every existing row the current row schema and, where it needs one, a session id, in one transaction."""
+    if dry_run:
+        return sorted(pending_session_ids(registry.snapshot().rows))
+    registry.prepare_session_ids()
+
+    def build(snapshot: Snapshot) -> Change | None:
+        upgraded = pending_session_ids(snapshot.rows)
+        if not upgraded:
+            return None
+        writes: dict[str, bytes | None] = {row_path(token): checked_row(row) for token, row in upgraded.items()}
+        return Change(writes, f"session-names: assign session ids to {len(upgraded)} rows", result=sorted(upgraded))
+
+    change = registry.transact(build)
+    return [] if change is None else change.result  # type: ignore[return-value]
 
 
 def reserve_label(registry: Registry, slot: Slot, label: str) -> Reservation:
