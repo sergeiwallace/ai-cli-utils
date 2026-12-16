@@ -38,6 +38,7 @@ import signal
 import subprocess
 import tempfile
 import tomllib
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -67,13 +68,14 @@ GENERATION_JSON = "available/generation.json"
 MANUAL_DIR = "available/manual"
 MIGRATIONS_DIR = "migrations"
 
-ROW_SCHEMA = 1
+ROW_SCHEMA = 2
 ROW_KINDS = ("session", "spare", "label")
 ROW_FIELDS = (
     "schema",
     "kind",
     "name",
     "token",
+    "session_id",
     "title",
     "repo",
     "repo_alias",
@@ -91,7 +93,7 @@ ROW_FIELDS = (
     "writer",
 )
 SPARE_ACTIVATION_FIELDS = frozenset(
-    {"kind", "title", "repo", "repo_alias", "label", "client", "activated_at", "worktree"}
+    {"kind", "session_id", "title", "repo", "repo_alias", "label", "client", "activated_at", "worktree"}
 )
 DEFAULT_TIMEOUT_S = 15
 DEFAULT_ATTEMPTS = 5
@@ -99,7 +101,10 @@ DEFAULT_ATTEMPTS = 5
 _TOKEN_RE = re.compile(r"[a-z]+")
 # A dropped label's last token may carry digits, but never only digits: that is an index.
 _LABEL_TOKEN_RE = re.compile(r"[a-z0-9]*[a-z][a-z0-9]*")
-_REJECTED_PUSH = re.compile(r"\[rejected\]|non-fast-forward|fetch first|stale info|\(cannot lock ref", re.IGNORECASE)
+_REJECTED_PUSH = re.compile(
+    r"\[rejected\]|non-fast-forward|fetch first|stale info|\(cannot lock ref|incorrect old value provided",
+    re.IGNORECASE,
+)
 _MISSING_REMOTE_REF = re.compile(r"couldn't find remote ref", re.IGNORECASE)
 _LOCAL_REF_CONTENDED = re.compile(
     rf"cannot lock ref '{re.escape(PRIVATE_REF)}'|fetching ref {re.escape(PRIVATE_REF)} failed", re.IGNORECASE
@@ -221,6 +226,10 @@ def encode_json(value: dict) -> bytes:
 # --- rows -----------------------------------------------------------------------------
 
 
+def new_session_id() -> str:
+    return str(uuid.uuid4())
+
+
 def _blank_row(kind: str, token: str) -> dict:
     row: dict = dict.fromkeys(ROW_FIELDS)
     row.update({"schema": ROW_SCHEMA, "kind": kind, "token": token, "state": "active", "writer": writer()})
@@ -247,6 +256,7 @@ def session_row(
     row.update(
         {
             "name": name,
+            "session_id": new_session_id(),
             "title": title,
             "repo": repo,
             "repo_alias": repo_alias,
@@ -289,6 +299,7 @@ def label_row(
     row = _blank_row("label", token)
     row.update(
         {
+            "session_id": new_session_id(),
             "title": title,
             "repo": repo,
             "repo_alias": repo_alias,
@@ -322,6 +333,7 @@ def activate_spare(
     row.update(
         {
             "kind": "session",
+            "session_id": new_session_id(),
             "title": title,
             "repo": repo,
             "repo_alias": repo_alias,
@@ -335,19 +347,92 @@ def activate_spare(
 
 
 _NON_NULL = {
-    "session": ("name", "title", "repo", "repo_alias", "host_alias", "machine", "client", "source", "activated_at"),
+    "session": (
+        "name",
+        "session_id",
+        "title",
+        "repo",
+        "repo_alias",
+        "host_alias",
+        "machine",
+        "client",
+        "source",
+        "activated_at",
+    ),
     "spare": ("name", "host_alias", "machine", "source"),
-    "label": ("title", "repo", "repo_alias", "host_alias", "label", "machine", "client", "activated_at"),
+    "label": (
+        "session_id",
+        "title",
+        "repo",
+        "repo_alias",
+        "host_alias",
+        "label",
+        "machine",
+        "client",
+        "activated_at",
+    ),
 }
 _NULL = {
     "session": (),
-    "spare": ("title", "repo", "repo_alias", "label", "client", "tier", "activated_at", "worktree", "recovery"),
+    "spare": (
+        "session_id",
+        "title",
+        "repo",
+        "repo_alias",
+        "label",
+        "client",
+        "tier",
+        "activated_at",
+        "worktree",
+        "recovery",
+    ),
     "label": ("name", "tier"),
 }
 
 
 def _is_absolute(value: str) -> bool:
     return value.startswith("~") or PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute()
+
+
+def _is_uuid4(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return False
+    return parsed.version == 4 and str(parsed) == value
+
+
+def duplicate_session_id(rows: dict[str, dict]) -> str | None:
+    seen: dict[str, str] = {}
+    for token, row in sorted(rows.items()):
+        session_id = row.get("session_id")
+        if session_id is None:
+            continue
+        if session_id in seen:
+            return f"duplicate session_id {session_id} on {seen[session_id]} and {token}"
+        seen[session_id] = token
+    return None
+
+
+def change_problem(rows: dict[str, dict], writes: dict[str, bytes | None]) -> str | None:
+    """Why applying ``writes`` to ``rows`` would break a row or the identity rules, or None."""
+    after = dict(rows)
+    prefix = f"{NAMES_DIR}/"
+    for path, data in writes.items():
+        if not path.startswith(prefix):
+            continue
+        token = path[len(prefix) :].removesuffix(".json")
+        if data is None:
+            after.pop(token, None)
+            continue
+        row = json.loads(data)
+        problem = row_problem(row)
+        if problem:
+            return f"refusing to write the row for {token!r}: {problem}"
+        after[token] = row
+    return duplicate_session_id(after)
 
 
 def row_problem(row: dict) -> str | None:
@@ -358,7 +443,7 @@ def row_problem(row: dict) -> str | None:
     if set(row) != set(ROW_FIELDS):
         return f"fields {sorted(set(row) ^ set(ROW_FIELDS))} are missing or unknown"
     if row["schema"] != ROW_SCHEMA:
-        return f"schema {row['schema']!r} is not {ROW_SCHEMA}"
+        return f"schema {row['schema']!r} is not {ROW_SCHEMA}: update ai-cli-utils"
     token = row.get("token")
     token_re = _LABEL_TOKEN_RE if kind == "label" else _TOKEN_RE
     if not isinstance(token, str) or not token_re.fullmatch(token):
@@ -369,6 +454,8 @@ def row_problem(row: dict) -> str | None:
     for key in _NULL[kind]:
         if row.get(key) is not None:
             return f"a {kind} row must have no {key}"
+    if kind != "spare" and not _is_uuid4(row["session_id"]):
+        return f"session_id {row['session_id']!r} is not a lowercase UUIDv4"
     if kind in ("session", "spare") and row["name"] != token:
         return f"name {row['name']!r} differs from token {token!r}"
     if kind == "spare" and row["source"] != "spare":
@@ -871,6 +958,9 @@ class GitRegistry(FleetRegistry):
             change = build(snapshot)
             if change is None or not change.writes:
                 return None
+            problem = change_problem(snapshot.rows, change.writes)
+            if problem:
+                raise WriteRefusedError(problem)
             if self._push(self._commit(snapshot.tip, change)):
                 return change
         raise RegistryContendedError(
@@ -1912,6 +2002,7 @@ def reserve_label(registry: Registry, slot: Slot, label: str) -> Reservation:
     title = f"{slot.stem}-{label}"
 
     def build(snapshot: Snapshot) -> Change:
+        _ = snapshot.policy
         check_reserved_client(snapshot, token, slot.client, slot.machine, slot.repo_alias, claim=True)
         holder = snapshot.holder(token)
         if holder:
@@ -2826,6 +2917,7 @@ def reserve_for_migration(
         kept = snapshot.rows.get(chosen)
         if kept is not None:
             row.update({key: kept.get(key) for key in _KEPT_ON_RETITLE})
+        row["session_id"] = (kept or {}).get("session_id") or row["session_id"]
         record = migration_record(old_title, title, slot.machine, slot.client)
         return Change(
             {row_path(chosen): checked_row(row), migration_path(old_title): encode_json(record)},
@@ -2863,6 +2955,10 @@ def complete_migration(registry: Registry, old_title: str, machine: str) -> bool
         old_row = snapshot.rows.get(old_token)
         if old_row is not None and old_row.get("title") == old_title and here.holds(old_row):
             writes[row_path(old_token)] = None
+            if old_row.get("session_id") and old_token != new_token:
+                writes[row_path(new_token)] = checked_row(
+                    {**row, "state": "active", "recovery": None, "session_id": old_row["session_id"]}
+                )
         return Change(writes, f"session-names: complete the rename of {old_title} to {record['new_title']}")
 
     return registry.transact(build) is not None

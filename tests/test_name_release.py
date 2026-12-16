@@ -332,7 +332,8 @@ def test_given_a_session_row_without_a_client_when_released_by_hand_then_it_stil
     _session(fleet, "cleo")
     row = dict(fleet.rows()["cleo"])
     row["client"] = None
-    fleet.registry.transact(lambda s: reg.Change({reg.row_path("cleo"): reg.encode_json(row)}, "no client (fixture)"))
+    change = reg.Change({reg.row_path("cleo"): reg.encode_json(row)}, "no client (fixture)")
+    fleet.registry._push(fleet.registry._commit(fleet.registry.snapshot().tip, change))
 
     result = CliRunner().invoke(_cli_group, ["release-name", "cleo"])
 

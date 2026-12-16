@@ -119,7 +119,8 @@ def test_given_an_old_registry_tree_when_imported_then_the_printed_counts_match_
 
 def test_given_a_tree_row_failing_the_validator_when_imported_then_the_whole_import_refuses_naming_it(old_fleet):
     bad = {**old_fleet.registry.snapshot().rows["cleo"], "client": None}
-    old_fleet.registry.transact(lambda s: reg.Change({reg.row_path("cleo"): reg.encode_json(bad)}, "bad row"))
+    change = reg.Change({reg.row_path("cleo"): reg.encode_json(bad)}, "bad row")
+    old_fleet.registry._push(old_fleet.registry._commit(old_fleet.registry.snapshot().tip, change))
 
     result = cli("import-names")
 

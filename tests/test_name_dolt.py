@@ -464,10 +464,11 @@ def test_given_an_update_or_delete_whose_predicate_turned_false_when_written_the
 
 
 def test_given_a_compiled_change_when_inspected_then_every_mutating_statement_carries_its_whole_guard(fleet):
+    ada = _hold("session", "ada")
     snapshot_tables = schema.Tables.from_rows(
-        {"holds": [_hold("session", "ada")], "names": [{"name": "ada", "origin": "generated", "status": "unreviewed"}]}
+        {"holds": [ada], "names": [{"name": "ada", "origin": "generated", "status": "unreviewed"}]}
     )
-    old_row = schema.hold_from_db(_hold("session", "ada"))
+    old_row = schema.hold_from_db(ada)
     change = reg.Change(
         {
             reg.row_path("ada"): reg.checked_row({**old_row, "client": "codex"}),

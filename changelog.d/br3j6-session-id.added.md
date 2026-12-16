@@ -1,0 +1,1 @@
+- Every registered session and label row now carries a permanent random session id (a lowercase UUIDv4) that stays the same across renames; a write that lacks, duplicates or misplaces one is refused with nothing published (AI-CLI-br3j6).
