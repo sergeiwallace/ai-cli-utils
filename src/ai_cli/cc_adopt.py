@@ -136,7 +136,7 @@ def _publish_transcript(source: Path, target: Path, conversation: Conversation, 
 
 
 class ClaudeAdapter:
-    client = "claude"
+    client = "claude-code"
     engine = "c"
 
     def plan(self, selector: str, source: Path | None, destination: Destination) -> Transfer:
