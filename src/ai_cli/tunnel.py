@@ -461,7 +461,7 @@ def _keyring_problem(env: dict[str, str]) -> str | None:
     cannot decrypt the cookies already on disk and discards every one of them, which signs
     the user out of every site. A fresh start must therefore fail closed with the cause.
     """
-    runtime = Path(env.get("XDG_RUNTIME_DIR") or os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    runtime = resolve_base_dir("XDG_RUNTIME_DIR", Path(f"/run/user/{os.getuid()}"))
     bus = env.get("DBUS_SESSION_BUS_ADDRESS") or os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
     if not bus and not (runtime / "bus").exists():
         return f"the session bus is not reachable (no DBUS_SESSION_BUS_ADDRESS and no {runtime / 'bus'})"
