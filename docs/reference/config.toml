@@ -597,6 +597,12 @@ boot = false
 ## Port `ai cdp start` opens when -p/--port is not given.
 # port = 9222
 # wm_class = "cdp-chrome"  # Linux window class and Wayland app ID
+## On Linux, refuse to start Chrome on a profile that has cookies when the secret service is unreachable or locked.
+# keyring_preflight = true
+## Pass --restore-last-session so session-only cookies survive a restart.
+# restore_session = true
+## Pass --password-store=<value> to Chrome (for example gnome-libsecret); unset leaves Chrome to choose.
+# password_store = "gnome-libsecret"
 
 [workspace]
 ## VS Code .code-workspace file paths for 'ai ws pull'
