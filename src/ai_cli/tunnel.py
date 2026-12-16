@@ -289,10 +289,20 @@ def _find_chrome_binary(config: dict) -> str | None:
     behaviour. It is a candidate at all because some managed endpoints ship Edge and no
     Chrome, and Edge is Chromium-derived: it takes the same launch flags and is found by
     the same `--remote-debugging-port` scan, so nothing downstream distinguishes them.
+
+    `[cdp] binary_path` pins one binary and returns None when it is missing. `[cdp] binary_paths`
+    is an ordered list: the first path that exists wins, so a host can prefer one build and keep
+    another as the fallback. When neither key is set, or no listed path exists, auto-detection runs.
     """
-    configured = config.get("cdp", {}).get("binary_path", "")
+    cdp_config = config.get("cdp", {})
+    configured = cdp_config.get("binary_path", "")
     if configured:
         return str(configured) if Path(configured).exists() else None
+
+    for ordered in cdp_config.get("binary_paths", []):
+        candidate = Path(ordered).expanduser()
+        if candidate.exists():
+            return str(candidate)
 
     if sys.platform == "darwin":
         candidates = [
