@@ -335,7 +335,7 @@ def _request_remote_session_allocation(
 
 
 def _request_remote_chief_session(
-    ssh_args: list[str], remote_shell: str, remote_args: "list[str] | tuple[str, ...]" = ()
+    ssh_args: list[str], remote_shell: str, remote_args: "list[str] | tuple[str, ...]" = (), *, engine: str = ""
 ) -> str:
     """Return the tmux session of the chief the remote host is running, or ``""``.
 
@@ -343,10 +343,11 @@ def _request_remote_chief_session(
     cannot compose the session's name. The remote host answers from its own registration
     and tmux sessions. Anything short of a clear answer (no chief running there, several
     candidates, a remote ``ai`` that predates the command, an unreadable reply) returns
-    ``""`` and the caller keeps its own placeholder name.
+    ``""`` and the caller keeps its own placeholder name. An ownership refusal
+    from the host prevents dispatch.
     """
     remote_command = 'export PATH="$HOME/.local/bin:$PATH"; ai internal resolve-chief-session' + "".join(
-        f" {shlex.quote(arg)}" for arg in remote_args
+        f" {shlex.quote(arg)}" for arg in (engine, *remote_args) if arg
     )
     try:
         result = subprocess.run(
@@ -357,6 +358,8 @@ def _request_remote_chief_session(
         )
     except OSError:
         return ""
+    if result.returncode == 2 and engine:
+        raise RuntimeError(_remote_allocation_failure_detail(result.stdout or "", result.stderr or ""))
     if result.returncode != 0:
         return ""
     try:

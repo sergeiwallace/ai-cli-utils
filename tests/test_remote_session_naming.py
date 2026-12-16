@@ -6,7 +6,7 @@ import pytest
 from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 
-from ai_cli import main, session, session_title
+from ai_cli import main, name_registry, session, session_title
 from ai_cli.session_launch import identity as launch_identity
 from ai_cli.session_launch import launch as session_launch
 
@@ -33,10 +33,19 @@ def test_given_stopped_named_worktree_when_reattached_then_origin_is_preserved(t
     title = "myrepo-box-alpha"
     (tmp_path / ".worktrees" / title).mkdir(parents=True)
     monkeypatch.setattr(session, "detect_repo_root", lambda: tmp_path)
+    row = {
+        "name": "alpha",
+        "token": "alpha",
+        "kind": "session",
+        "title": title,
+        "machine": "host-a",
+        "client": "claude-code",
+    }
     result = launch_identity._reattach_title(
         "c",
         "myrepo-box",
         session_title.classify_positional("alpha", frozenset({"alpha"})),
+        name_registry.Snapshot(tip=None, rows={"alpha": row}),
         None,
         "host-a",
         is_remote=remote,
@@ -86,16 +95,23 @@ def test_given_stopped_label_worktree_when_reattached_remotely_then_origin_is_pr
     title = "myrepo-box-review"
     (tmp_path / ".worktrees" / title).mkdir(parents=True)
     monkeypatch.setattr(session, "detect_repo_root", lambda: tmp_path)
-    snapshot = SimpleNamespace(rows={"review": {"kind": "label", "title": title, "machine": "host-a"}})
+    snapshot = SimpleNamespace(
+        rows={
+            "review": {"kind": "label", "token": "review", "title": title, "machine": "host-a", "client": "claude-code"}
+        },
+        fetched=True,
+        holder=lambda name: None,
+    )
     result = launch_identity._reserve_label_title(
         "c",
-        SimpleNamespace(stem="myrepo-box", machine="host-a"),
+        SimpleNamespace(stem="myrepo-box", machine="host-a", client="claude-code", repo_alias="myrepo"),
         "review",
         SimpleNamespace(snapshot=lambda: snapshot),
         is_remote=True,
         use_tmux=False,
         dry_run=False,
         reporter=None,
+        snapshot=snapshot,
     )
     assert result == (f"c-r-{title}", title)
 

@@ -212,7 +212,7 @@ def _apply(plan: Plan, adapter: Adapter) -> None:
     register_canonical_worktree(worktree, engine=adapter.engine, session_name=f"{adapter.engine}-{title}")
     old = plan.result.old
     if not session_migrate._migration_evidence(old, title, state):
-        transcripts = [plan.transfer.identity] if adapter.client == "claude" else []
+        transcripts = [plan.transfer.identity] if adapter.client == "claude-code" else []
         session_migrate._record_migration(state, old, title, plan.repo, worktree, transcripts=transcripts)
     plan.transfer.apply()
     if plan.beads:

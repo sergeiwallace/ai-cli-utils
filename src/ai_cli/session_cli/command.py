@@ -11,7 +11,6 @@ from .. import config as _config
 from .. import firstmate as _firstmate
 from .. import launch_permissions as _launch_permissions
 from .. import launch_reporter as _launch_reporter
-from .. import name_reconcile_trigger as _name_reconcile_trigger
 from .. import output as _out
 from .. import process_manager as _process_manager
 from .. import self_update as _self_update
@@ -108,7 +107,6 @@ def _session_command(engine: str):
                 if not remote:
                     _services._ensure_wake_sidecar(config)
                 _install.trigger_background_update()
-                _name_reconcile_trigger.start_background_reconcile()
                 with reporter.phase("install", "checking installed version") as install_phase:
                     origin = _install._launch_install_origin()
                     skip_auto_update = _self_update._auto_update_skipped()

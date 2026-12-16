@@ -1,6 +1,6 @@
 """Start this host's ``ai reconcile-names`` in the background, at most once an hour.
 
-Each ``ai c`` launch calls :func:`start_background_reconcile`, so a session name whose
+An accepted launch calls :func:`start_background_reconcile`, so a session name whose
 worktree and transcript were removed outside this tool is released without anyone
 running ``ai release-name``. The launch never waits for it: the reconcile runs detached,
 its output replacing ``<state>/name-reconcile-launch.log``, and the time it was started

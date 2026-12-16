@@ -623,7 +623,7 @@ def _dispatch_internal(argv: list[str]) -> None:
             return forwarded[forwarded.index(flag) + 1] if flag in forwarded[:-1] else ""
 
         session_id = _chief_launch._running_chief_session(
-            forwarded_value("--machine-key"), forwarded_value("--fm-home"), forwarded_value("--name")
+            forwarded_value("--machine-key"), forwarded_value("--fm-home"), _session_identity._chief_name(forwarded)
         )
         if not session_id:
             sys.exit(1)

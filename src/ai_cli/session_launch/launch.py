@@ -23,6 +23,7 @@ from .. import iterm2 as _iterm2
 from .. import launch_lock as _launch_lock
 from .. import launch_permissions as _launch_permissions
 from .. import launch_reporter as _launch_reporter
+from .. import name_reconcile_trigger as _name_reconcile_trigger
 from .. import output as _out
 from .. import pi_session as _pi_session
 from .. import process_manager as _process_manager
@@ -932,9 +933,13 @@ def _launch_on_remote_host(
     # host knows it, so it is asked; the placeholder below stands in when it cannot say.
     remote_pane_session = ""
     if remote_picks_chief:
-        remote_pane_session = _remote_launch._request_remote_chief_session(
-            preflight_ssh_args, remote_shell, remote_args or []
-        )
+        try:
+            remote_pane_session = _remote_launch._request_remote_chief_session(
+                preflight_ssh_args, remote_shell, remote_args or [], engine=engine
+            )
+        except RuntimeError as exc:
+            reporter.error("session", str(exc))
+            sys.exit(1)
         reporter.phase("session").outcome(f"{remote_pane_session or name} (the remote host selects its chief)")
     else:
         # With -r the remote host is asked for the existing session NAME names, and it
@@ -998,6 +1003,7 @@ def _launch_on_remote_host(
                 None if resume else _session_identity._new_session_note(engine, name, remote_prefix, remote_ai_name)
             )
             _session_phase.outcome(_new_note or f"resolved {remote_session_id}")
+    _name_reconcile_trigger.start_background_reconcile()
     if launch_log is not None and remote_session_id:
         launch_log.rekey(remote_session_id)
     if remote_session_id:
@@ -1195,6 +1201,8 @@ def _enter_launch_directory(
                 sys.exit(1)
             remote_session_exists = remote_session_id in _session._tmux_session_names()
             if not remote_session_exists:
+                if take_over:
+                    _session_identity._check_launch_title(engine, remote_ai_name, remote_naming.prefix, reporter)
                 _session_identity._guard_stopped_local_home(
                     engine, remote_session_id, remote_ai_name, take_over=take_over, dry_run=dry_run, reporter=reporter
                 )
@@ -2983,6 +2991,8 @@ def _do_session_launch(
     # reserved a fresh first name for a NAME no session held.
     resume_target: _session_identity._ResumeTarget | None = None
     _resume_root_path: Path | None = None
+    if replay_recipe is not None:
+        _session_identity._check_launch_title(engine, replay_recipe["session_name"], naming_prefix, reporter)
     if resume and replay_recipe is None:
         try:
             _resume_root = _session.detect_repo_root()
@@ -3072,6 +3082,7 @@ def _do_session_launch(
             sys.exit(1)
         resume_target = _session_identity._ResumeTarget(title=_session._session_slot_name(engine, recovery_session))
     if resume_target is not None and resume_target.session:
+        _name_reconcile_trigger.start_background_reconcile()
         _reattach_resumed_session(
             attach=attach,
             engine=engine,
@@ -3105,6 +3116,8 @@ def _do_session_launch(
     except _session.SessionSlotAmbiguityError as exc:
         reporter.error("session", str(exc))
         sys.exit(1)
+    if replay_recipe is None:
+        _name_reconcile_trigger.start_background_reconcile()
     session_id, ai_name = _launch_migration._auto_migrate_legacy_launch(
         engine=engine,
         name=name,

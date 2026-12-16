@@ -1374,6 +1374,74 @@ def reserve_picked(
     return change.result  # type: ignore[return-value]
 
 
+def check_reserved_client(
+    snapshot: Snapshot,
+    name: str,
+    client: str,
+    machine: str,
+    repo_alias: str,
+    *,
+    claim: bool = False,
+    spool: dict[str, dict] | None = None,
+) -> dict | None:
+    """Return the client's row, or allow a claim on a free name or this machine's spare."""
+    from . import session_naming, session_title
+
+    here = session_naming.machine_identity(machine)
+    row = snapshot.rows.get(name)
+    if isinstance(row, dict) and row.get("kind") == "spare" and here.holds(row):
+        pending = (read_spool() if spool is None else spool).get(name)
+        if pending:
+            row = {key: value for key, value in pending.items() if key != "op"}
+    if row is not None:
+        owner = row.get("client") if isinstance(row, dict) else None
+        if owner in session_title.CLIENTS.values() and owner != client:
+            alternatives = sorted(
+                candidate["name"]
+                for candidate in snapshot.rows.values()
+                if isinstance(candidate, dict)
+                and isinstance(candidate.get("name"), str)
+                and candidate.get("client") == client
+                and here.holds(candidate)
+                and candidate.get("repo_alias") == repo_alias
+            )
+            available = (
+                f"Names reserved for {client}: {', '.join(alternatives)}."
+                if alternatives
+                else f"No names are reserved for {client} in this repository on this host."
+            )
+            holder = snapshot.holder(name)
+            raise HandChosenRefusedError("client", f"{name} is reserved for {owner} ({holder}). {available}")
+        if not isinstance(row, dict) or row.get("token") != name or not isinstance(row.get("machine"), str):
+            raise HandChosenRefusedError("ownership", f"cannot establish ownership of {name}: invalid registry row")
+        if row.get("kind") == "spare" and owner is None:
+            if claim and here.holds(row) and row.get("state") in ("active", QUARANTINED):
+                return row
+        elif (
+            row.get("kind") in ("session", "label")
+            and owner in session_title.CLIENTS.values()
+            and isinstance(row.get("title"), str)
+        ):
+            if snapshot.fetched or here.holds(row):
+                return row
+        else:
+            raise HandChosenRefusedError("ownership", f"cannot establish ownership of {name}: invalid registry row")
+    elif claim and snapshot.fetched and name not in snapshot.rows:
+        return None
+    if name in snapshot.rows and row is None:
+        raise HandChosenRefusedError("ownership", f"cannot establish ownership of {name}: invalid registry row")
+    if not snapshot.fetched:
+        raise HandChosenRefusedError(
+            "unreachable",
+            f"cannot establish ownership of {name}: the registry is unreachable and no cached row held by this "
+            "machine establishes ownership",
+        )
+    reason = f"no row establishes ownership for {client}"
+    if row is not None:
+        reason = f"{name} is held by {snapshot.holder(name)}"
+    raise HandChosenRefusedError("ownership", f"cannot establish ownership of {name}: {reason}")
+
+
 def check_hand_chosen(
     snapshot: Snapshot,
     name: str,
@@ -1400,6 +1468,13 @@ def check_hand_chosen(
     """
     from . import session_naming
 
+    if name in snapshot.rows and session is None:
+        try:
+            check_reserved_client(snapshot, name, slot.client, slot.machine, slot.repo_alias, claim=True, spool=spool)
+        except HandChosenRefusedError as exc:
+            if exc.verdict == "client":
+                return "held", f"{name} is held by {snapshot.holder(name)}. {exc}"
+            return exc.verdict, str(exc)
     policy = snapshot.policy
     holder = snapshot.holder(name)
     if holder:
@@ -1804,10 +1879,14 @@ def known_names(registry: Registry | None) -> frozenset[str]:
         return frozenset(names)
     try:
         snapshot = registry.snapshot(fetch=False)
-    except RegistryError:
+    except (RegistryError, ValueError):
         return frozenset(names)
     names |= snapshot.available
-    names |= {token for token, row in snapshot.rows.items() if row.get("kind") in ("session", "spare")}
+    names |= {
+        token
+        for token, row in snapshot.rows.items()
+        if isinstance(row, dict) and row.get("kind") in ("session", "spare")
+    }
     return frozenset(names)
 
 
@@ -1817,6 +1896,7 @@ def reserve_label(registry: Registry, slot: Slot, label: str) -> Reservation:
     title = f"{slot.stem}-{label}"
 
     def build(snapshot: Snapshot) -> Change:
+        check_reserved_client(snapshot, token, slot.client, slot.machine, slot.repo_alias, claim=True)
         holder = snapshot.holder(token)
         if holder:
             raise HandChosenRefusedError("held", f"the label's last token {token} is held by {holder}")
@@ -1905,6 +1985,7 @@ def take_spare(
     *,
     cause: str | None = None,
     reserved_names: frozenset[str] | None = None,
+    name: str | None = None,
 ) -> Reservation:
     """Activate this machine's shortest unactivated spare for ``slot`` while the registry is unreachable.
 
@@ -1920,11 +2001,14 @@ def take_spare(
         snapshot = registry.snapshot(fetch=False)
         approved = snapshot.approved()
         spool = read_spool()
+        if name is not None:
+            check_reserved_client(snapshot, name, slot.client, slot.machine, slot.repo_alias, claim=True, spool=spool)
         free = sorted(
             (
                 row
                 for row in snapshot.rows_of(slot.machine, "spare")
-                if row["token"] not in spool
+                if (name is None or row["token"] == name)
+                and row["token"] not in spool
                 and row.get("state") != QUARANTINED
                 and row["token"] not in resolved_reserved
                 and (approved is None or row["token"] in approved)
@@ -1941,6 +2025,9 @@ def take_spare(
                 "run `ai reconcile-names` to publish the activations and replenish the spares"
             )
         spare = free[0]
+        check_reserved_client(
+            snapshot, spare["token"], slot.client, slot.machine, slot.repo_alias, claim=True, spool=spool
+        )
         title = slot.title_for(spare["token"])
         row = activate_spare(
             spare,

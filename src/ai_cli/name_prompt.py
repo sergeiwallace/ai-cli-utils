@@ -258,7 +258,7 @@ def choose_by_hand(
                     allow_word=decision.allow_word,
                 )
             except reg.HandChosenRefusedError as exc:
-                if not io.terminal:
+                if not io.terminal or exc.verdict == "ownership":
                     raise PromptExit(EXIT_REFUSED, str(exc), verdict=exc.verdict, candidate=decision.name) from exc
                 if original_reason is None:
                     original_reason = str(exc)
@@ -287,7 +287,7 @@ def _decide(
     """The choice to reserve, another name typed at the y/n question, or a refusal leading to the free-text question."""
     snapshot = registry.snapshot()
     verdict, reason = reg.check_hand_chosen(snapshot, candidate, slot, words)
-    if verdict in ("held", "rejected", "confusable", "alias", "limits"):
+    if verdict in ("held", "rejected", "confusable", "alias", "limits", "ownership", "unreachable"):
         return _refuse(io, reason, verdict=verdict, candidate=candidate)
     if verdict in ("ok", "spare"):
         return _Choice(candidate, add=False)
@@ -320,7 +320,7 @@ def _decide(
 
 def _refuse(io: PromptIO, reason: str, *, verdict: str, candidate: str) -> _Refused:
     """Say why the value is refused, so the caller asks again; without a terminal, exit 2."""
-    if not io.terminal:
+    if not io.terminal or verdict == "ownership":
         raise PromptExit(EXIT_REFUSED, reason, verdict=verdict, candidate=candidate)
     io.say(reason)
     return _Refused(reason)
@@ -360,7 +360,7 @@ def choose_remote_by_hand(
                 refusal = exc.refusal
                 if original_reason is None:
                     original_reason = refusal.reason
-                if not io.terminal:
+                if not io.terminal or refusal.verdict == "ownership":
                     raise PromptExit(
                         EXIT_REFUSED,
                         refusal.reason,
