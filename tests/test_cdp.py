@@ -1659,3 +1659,102 @@ class TestCdpLaunchAttestation:
 
         assert not pid_file.exists()
         assert not att_file.exists()
+
+
+@_simulate_linux
+class TestCdpStartKeepsSignIns:
+    @pytest.fixture
+    def profile(self, tmp_path):
+        user_data_dir = tmp_path / "prof"
+        (user_data_dir / "Default").mkdir(parents=True)
+        (user_data_dir / "Default" / "Cookies").write_bytes(b"cookie-store")
+        (user_data_dir / "Local State").write_bytes(b"{}")
+        return user_data_dir
+
+    @pytest.fixture(autouse=True)
+    def _requested_port_free(self):
+        with patch("ai_cli.tunnel._port_in_use", return_value=False):
+            yield
+
+    def _start(self, tmp_path, profile, config_extra=None, keyring_problem=None):
+        config = {"cdp": {"profile_dir": str(profile), **(config_extra or {})}}
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
+            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
+            patch("ai_cli.tunnel._keyring_problem", return_value=keyring_problem),
+            patch("subprocess.Popen", return_value=MagicMock(pid=12345)) as popen,
+            patch("urllib.request.urlopen"),
+        ):
+            try:
+                _cmd_cdp_start(9222, False, config)
+            finally:
+                self.popen = popen
+
+    def test_given_no_session_bus_when_started_then_refuses_and_spawns_no_chrome(
+        self, tmp_path, profile, monkeypatch, capsys
+    ):
+        empty_runtime = tmp_path / "run"
+        empty_runtime.mkdir()
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(empty_runtime))
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        config = {"cdp": {"profile_dir": str(profile)}}
+        with (
+            patch("ai_cli.tunnel.get_xdg_state_home", return_value=tmp_path),
+            patch("ai_cli.tunnel._find_chrome_binary", return_value="/usr/bin/chromium"),
+            patch("ai_cli.tunnel._linux_display_env", return_value={}),
+            patch("subprocess.Popen") as popen,
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            _cmd_cdp_start(9222, False, config)
+
+        assert exit_info.value.code == 1
+        popen.assert_not_called()
+        assert "session bus is not reachable" in capsys.readouterr().err
+
+    def test_given_a_locked_keyring_when_started_then_refuses_naming_the_lock(self, tmp_path, profile, capsys):
+        with pytest.raises(SystemExit):
+            self._start(tmp_path, profile, keyring_problem="the default secret collection is locked")
+
+        self.popen.assert_not_called()
+        assert "the default secret collection is locked" in capsys.readouterr().err
+
+    def test_given_a_fresh_profile_when_started_then_the_keyring_is_not_required(self, tmp_path):
+        fresh = tmp_path / "fresh"
+        fresh.mkdir()
+        self._start(tmp_path, fresh, keyring_problem="the default secret collection is locked")
+
+        self.popen.assert_called_once()
+
+    def test_given_a_reachable_keyring_when_started_then_cookies_are_snapshotted_and_session_restored(
+        self, tmp_path, profile
+    ):
+        self._start(tmp_path, profile)
+
+        argv = self.popen.call_args.args[0]
+        assert "--restore-last-session" in argv
+        assert not any(arg.startswith("--password-store") for arg in argv)
+        snapshots = sorted((tmp_path / "cookie-backups").iterdir())
+        assert len(snapshots) == 1
+        assert (snapshots[0] / "Cookies").read_bytes() == b"cookie-store"
+        assert (snapshots[0] / "Local State").read_bytes() == b"{}"
+
+    def test_given_a_configured_password_store_when_started_then_it_is_passed(self, tmp_path, profile):
+        self._start(tmp_path, profile, {"password_store": "gnome-libsecret"})
+
+        assert "--password-store=gnome-libsecret" in self.popen.call_args.args[0]
+
+    def test_given_restore_disabled_when_started_then_the_flag_is_omitted(self, tmp_path, profile):
+        self._start(tmp_path, profile, {"restore_session": False})
+
+        assert "--restore-last-session" not in self.popen.call_args.args[0]
+
+    def test_given_many_starts_when_snapshotting_then_only_the_newest_seven_remain(self, tmp_path, profile):
+        backup_root = tmp_path / "backups"
+        for index in range(10):
+            (backup_root / f"2026010{index}T000000Z").mkdir(parents=True)
+
+        tunnel._snapshot_profile_cookies(profile, "Default", backup_root)
+
+        remaining = sorted(path.name for path in backup_root.iterdir())
+        assert len(remaining) == 7
+        assert remaining[0] == "20260104T000000Z"
