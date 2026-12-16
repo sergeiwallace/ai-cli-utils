@@ -8,8 +8,7 @@ from unittest.mock import patch
 import pytest
 from conftest import run_cli
 
-from ai_cli import config, main, session_commands, session_enrol, session_naming
-from ai_cli.session_launch import identity as session_identity
+from ai_cli import config, main, name_registry, session_commands, session_enrol, session_naming
 from ai_cli.session_launch import launch as session_launch
 
 
@@ -220,7 +219,8 @@ def test_given_inferred_project_when_remote_allocator_resumes_stopped_worktree_t
     monkeypatch.setattr(main._session, "_tmux_session_names", list)
     monkeypatch.setattr(main._session, "resolve_session", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(session_naming, "host_id", lambda: "remote-host")
-    monkeypatch.setattr(session_identity, "_check_launch_title", lambda *_args, **_kwargs: None)
+    owner = {"token": "alpha", "kind": "session", "client": "codex", "machine": "remote-host", "title": "rb-box-alpha"}
+    monkeypatch.setattr(name_registry, "check_reserved_client", lambda *_args, **_kwargs: owner)
     inferred = session_launch._infer_remote_project_from_name("rb-box-alpha", resume=True)
     assert inferred == "repo-b"
     prefix = config.resolve_project_prefix_by_name(inferred)
@@ -233,3 +233,24 @@ def test_given_inferred_project_when_remote_allocator_resumes_stopped_worktree_t
     assert code == 0, out + err
     reply = json.loads(out)
     assert reply == {"session_id": "cx-r-rb-box-alpha", "ai_name": "rb-box-alpha"}
+
+
+def test_given_a_stopped_worktree_with_no_registry_row_when_remote_allocator_resumes_it_then_the_fix_is_printed(
+    tmp_path, monkeypatch
+):
+    _, repo_b, _ = _two_repo_env(tmp_path, monkeypatch)
+    (repo_b / ".worktrees" / "rb-box-alpha").mkdir(parents=True)
+    monkeypatch.setattr(main._session, "_tmux_session_names", list)
+    monkeypatch.setattr(main._session, "resolve_session", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(session_naming, "host_id", lambda: "remote-host")
+    prefix = config.resolve_project_prefix_by_name("repo-b")
+
+    code, out, err = run_cli(
+        ["ai", "internal", "allocate-session-name", "cx", prefix, "rb-box-alpha", "--project", "repo-b", "--resume"],
+        config={"machine": {"host_id": "remote-host"}, "naming": {"alias_convention": True}},
+    )
+
+    assert code != 0, out + err
+    assert "cannot establish ownership of alpha" in err
+    assert "ai adopt-session SELECTOR -e cx -r REPO_ROOT -m alpha" in err
+    assert "ai cx -p REPO" in err
