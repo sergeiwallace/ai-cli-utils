@@ -858,6 +858,39 @@ def _codex_launch_model_flags(session_name: str, extra_args: list[str]) -> list[
     )
 
 
+def resume_model_flags(thread_id: str, extra_args: list[str]) -> list[str]:
+    """Recover the last recorded turn's model settings for this exact thread."""
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", thread_id):
+        return []
+    paths = list((codex_home() / "sessions").rglob(f"rollout-*{thread_id}.jsonl"))
+    if len(paths) != 1:
+        return []
+    latest = None
+    try:
+        with paths[0].open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "turn_context":
+                    payload = event.get("payload")
+                    if isinstance(payload, dict):
+                        latest = payload
+    except (OSError, UnicodeError):
+        return []
+    if latest is None:
+        return []
+    has_model, has_effort = session_model._codex_existing_overrides(session_model._iter_option_args(extra_args))
+    flags = []
+    model, effort = latest.get("model"), latest.get("effort")
+    if not has_model and isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9._/-]+", model):
+        flags.extend(["-m", model])
+    if not has_effort and effort in ("minimal", "low", "medium", "high", "xhigh"):
+        flags.extend(["-c", f'model_reasoning_effort="{effort}"'])
+    return flags
+
+
 def main(argv: list[str] | None = None) -> int:
     from .launch_permissions import codex_permission_config, codex_permission_flags, codex_workspace_config
 
@@ -928,7 +961,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 own = attached or exclusive_process_flags()
                 local_permissions = [] if attached else [*perm_flags, *workspace]
-                model_flags = _codex_launch_model_flags(session_name or args[3], extra_args)
+                saved_flags = resume_model_flags(target, extra_args) if target != "new" else []
+                model_flags = saved_flags + _codex_launch_model_flags(
+                    session_name or args[3], [*saved_flags, *extra_args]
+                )
                 command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *local_permissions, *model_flags]
                 command.extend(["resume", *own, target] if target != "new" else own)
                 command.extend(extra_args)

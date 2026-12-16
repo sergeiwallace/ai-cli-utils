@@ -108,6 +108,8 @@ def _bare_engine_command(
         perm_flags = _launch_permissions.codex_permission_flags(sandbox=effective_sandbox, extra_args=extra_args)
         if effective_sandbox and perm_flags:
             perm_flags.extend(_launch_permissions.codex_workspace_config(target_root, ai_name))
+        thread = _codex_session.find_thread(ai_name)
+        saved_flags = _codex_session.resume_model_flags(thread, extra_args) if thread else []
         policy = _session_model.load_policy()
         model_flags = (
             _session_model.codex_launch_flags(
@@ -115,12 +117,12 @@ def _bare_engine_command(
                 is_firstmate=_session_model.is_firstmate_session(
                     ai_name, chief_session_name=_session_model.read_firstmate_session_name()
                 ),
-                existing_args=extra_args,
+                existing_args=[*saved_flags, *extra_args],
             )
             if policy is not None
             else []
         )
-        thread = _codex_session.find_thread(ai_name)
+        model_flags = [*saved_flags, *model_flags]
         if thread:
             return ["codex", *perm_flags, "resume", *own, *model_flags, thread, *extra_args]
         if resume:
