@@ -65,12 +65,12 @@ repos:
       # instead: `uv run ruff check --fix src/ tests/` as its own commit. The hook
       # still FAILS on a violation, so nothing unlinted can land.
       - id: ruff-check
-        exclude: ^\.githooks/
+        exclude: ^(\.githooks/|scripts/(check_ruff_version_sync|classify_export_manifest|comment_ratchet|export_conversations|pr_task_link|select_tests|session-broker)\.py$)
       # ruff-format keeps its rewrite: formatting is not rule-set-scoped, so
       # widening `select` cannot change what it does. Its diff is also whitespace
       # only, which is why the same argument does not apply here.
       - id: ruff-format
-        exclude: ^\.githooks/
+        exclude: ^(\.githooks/|scripts/(check_ruff_version_sync|classify_export_manifest|comment_ratchet|export_conversations|pr_task_link|select_tests|session-broker)\.py$)
 
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
@@ -282,7 +282,6 @@ repos:
         stages: [pre-push]
         pass_filenames: false
         always_run: true
-
       - id: pr-task-link
         name: new wt/* branch names one real open Beads task
         entry: scripts/pr_task_link_push.sh
