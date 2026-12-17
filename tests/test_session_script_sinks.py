@@ -103,11 +103,14 @@ def test_given_a_quick_agent_exit_when_the_pane_closes_then_the_launch_log_keeps
             )
         )
         (bin_dir / "direnv").write_text("#!/bin/sh\nprintf 'export TMUX_PANE=%%21\\n'\n")
-        (bin_dir / "tmux").write_text(
-            f"#!{sys.executable} -IS\nimport sys\n"
-            f"if sys.argv[1:2] == ['capture-pane'] and sys.argv[4:5] == ['%21']:\n"
-            f"    sys.stdout.write(open({str(pane)!r}).read())\n"
+        tmux = bin_dir / "tmux"
+        tmux.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = capture-pane ] && [ "$4" = "%21" ]; then\n'
+            f'  while IFS= read -r line; do printf "%s\\n" "$line"; done < {shlex.quote(str(pane))}\n'
+            "fi\n"
         )
+        tmux.chmod(0o755)
         date = bin_dir / "date"
         date.write_text(
             f'#!/bin/sh\nif [ "$1" = +%s ]; then echo 1000000000; else exec {shlex.quote(shutil.which("date"))} "$@"; fi\n'
