@@ -26,7 +26,7 @@ from . import config as _config
 from . import launch_reporter as _launch_reporter
 from . import output as _out
 from . import tmux_binary
-from .git_repair import GitProbeError, _git_env, pull_rebase_autostash, unmerged_paths
+from .git_repair import _git_env, pull_rebase_autostash, self_update_checkout_refusal
 from .output import Tag
 
 
@@ -900,6 +900,9 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
         )
         sys.exit(1)
     started = time.monotonic()
+    if refusal := self_update_checkout_refusal(project_path):
+        _out.error(Tag.UPDATE, "update", refusal)
+        sys.exit(1)
     # Restore pyproject.toml before pull — it may be dirty from an interrupted previous update
     _run_update_step(
         ["git", "checkout", "--", "pyproject.toml"],
@@ -918,27 +921,8 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
     # never advances again. That is how the remote build host sat 50 commits
     # behind for five days while its disk filled — docs/bugs/stranded-autostash.md.
     pull, stranded = pull_rebase_autostash(project_path, autostash_if_clean=True)
-    # A conflicted index means the pull could not advance the checkout — whether
-    # this run caused it or a previous one did. Either way the source tree is
-    # stale and cannot be built from, and every later pull will refuse too, so
-    # this must be fatal rather than a warning that scrolls past.
-    try:
-        _conflicted = unmerged_paths(project_path)
-    except GitProbeError as e:
-        # Cannot verify; refuse rather than install from an unverifiable tree.
-        _conflicted = {f"<unverifiable: {e}>"}
-    if stranded or _conflicted:
-        detail = stranded or f"pre-existing conflict in {', '.join(sorted(_conflicted))}"
-        _out.error(
-            Tag.UPDATE,
-            "update",
-            f"{project_path} has a conflicted index ({detail}); "
-            f"git pull exited {pull.returncode}.\n"
-            f"  Refusing to install from a half-applied checkout — it would ship broken or stale code.\n"
-            f"  Nothing has been discarded. Resolve, then re-run:\n"
-            f"    git -C {project_path} status\n"
-            f"    git -C {project_path} stash list",
-        )
+    if refusal := self_update_checkout_refusal(project_path, pull_returncode=pull.returncode, stranded=stranded):
+        _out.error(Tag.UPDATE, "update", refusal)
         sys.exit(1)
     if pull.returncode != 0:
         # Tree is intact (nothing new conflicted, no autostash stranded), so the
