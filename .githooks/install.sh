@@ -23,6 +23,21 @@ if ! pre-commit install --overwrite --install-hooks --hook-type pre-commit --hoo
     exit 1
 fi
 
+land() {
+    if [ -x "$2" ] && cmp -s "$1" "$2"; then
+        return 0
+    fi
+    cp "$1" "$2.tmp.$$" && chmod +x "$2.tmp.$$" && mv -f "$2.tmp.$$" "$2"
+}
+hooks_dir="$(git rev-parse --git-path hooks)"
+if [ -f .githooks/chain-pre-push ]; then
+    if ! { land "$hooks_dir/pre-push" "$hooks_dir/pre-push.pre-commit" && land .githooks/chain-pre-push "$hooks_dir/pre-push"; }; then
+        echo "ERROR: .githooks/pre-push could not be chained behind the pre-commit pre-push hook -- new wt/* branches are NOT task-checked." >&2
+        echo "  Fix the error above and re-run: bash .githooks/install.sh" >&2
+        exit 1
+    fi
+fi
+
 echo ""
 echo "Hooks active for pre-commit + commit-msg + pre-push stages."
 echo "  - Skip specific hook:   SKIP=hook-id git commit"

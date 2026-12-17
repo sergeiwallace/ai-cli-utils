@@ -1,6 +1,7 @@
 # 0003. Git hooks install through pre-commit, and a failed install is loud
 
-Governs: `.githooks/install.sh`, `setup.sh`, `.pre-commit-config.yaml`.
+Governs: `.githooks/install.sh`, `.githooks/chain-pre-push`, `.githooks/pre-push`, `setup.sh`,
+`.pre-commit-config.yaml`.
 
 ## Decision
 
@@ -24,3 +25,11 @@ pre-commit framework, and exits non-zero when it cannot.
   outside repository bootstrap, and the banner prints on every install. Rejected: naming
   it, which teaches the escape hatch to everyone.
 - Hook pins are updated with `pre-commit autoupdate`.
+- The installed `pre-push` is `.githooks/chain-pre-push`. It runs pre-commit's generated
+  hook, kept as `pre-push.pre-commit`, then `.githooks/pre-push`, each with git's full
+  pre-push input. `.githooks/pre-push` runs the task check (`scripts/pr_task_link_push.sh`)
+  on every new `wt/*` branch in the push. It is not a pre-commit hook, because pre-commit
+  hands its pre-push stage only the first ref with new commits and runs no hook at all when
+  every pushed commit is already on the remote. The copier hook task lays the same chain on
+  a first install. The fleet installer replaces the chain with its own wrapper, which also
+  runs `.githooks/pre-push` with the full input.

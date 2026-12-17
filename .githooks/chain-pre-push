@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+push_lines="$(cat; printf x)"
+push_lines="${push_lines%x}"
+
+printf '%s' "$push_lines" | "$(dirname "$0")/pre-push.pre-commit" "$@"
+printf '%s' "$push_lines" | "$(git rev-parse --show-toplevel)/.githooks/pre-push" "$@"

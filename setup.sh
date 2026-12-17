@@ -13,7 +13,7 @@ warn()  { echo -e "${YELLOW}[setup]${NC} $1"; }
 err()   { echo -e "${RED}[setup]${NC} $1"; }
 
 step=0
-total=9
+total=10
 next_step() { step=$((step + 1)); echo ""; info "[$step/$total] $1"; }
 
 PROJECT_DIR="$(pwd)"
@@ -127,6 +127,31 @@ else
         warn "Repo creation failed — it may already exist. Add remote manually."
     fi
 fi
+
+next_step "Task-link registration"
+repo_slug=""
+if command -v gh &>/dev/null; then
+    repo_slug="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)"
+fi
+[ -n "$repo_slug" ] || repo_slug="<owner>/$PROJECT_NAME"
+store_path="$PROJECT_DIR"
+case "$store_path" in
+    "$HOME"/*) home_mark='~'; store_path="$home_mark/${store_path#"$HOME"/}" ;;
+esac
+queue_config='""'
+[ ! -f .mergify.yml ] || queue_config='".mergify.yml"'
+warn "If this repository's owner is the fleet's GitHub owner, its first wt/* push is refused until ai-harness ranks it."
+info "Add this row to ai-harness config/merge-rank.toml [repos] through an ai-harness PR, with this repository's Beads prefix (config/bd_fleet_prefixes.yaml) in place of <PREFIX>:"
+cat <<ROW
+
+[repos."$repo_slug"]
+stores = ["<PREFIX>"]
+store_paths = { <PREFIX> = "$store_path" }
+queue_config = $queue_config
+task_status = true
+
+ROW
+info "task_status = true posts the ai-harness/task-link status. Once it is on, set task_link_status: true in .copier-answers.yml and run copier update so the merge queue waits for it. Check the row from ai-harness: python3 scripts/merge_rank.py plan --json --repo $repo_slug"
 
 next_step "Initial commit"
 if git log --oneline -1 &>/dev/null; then
