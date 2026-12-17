@@ -24,7 +24,10 @@ _NOT_A_HOOK = {"install.sh"}
 #: Scripts that are deliberately not registered, each with the reason. Adding a
 #: name here is the explicit way to keep a script inert; removing it is how the
 #: script is switched on (register it in .pre-commit-config.yaml in the same change).
-_INTENTIONALLY_INERT: dict[str, str] = {}
+_INTENTIONALLY_INERT: dict[str, str] = {
+    "chain-pre-push": "Chained pre-push entrypoint wired by .githooks/install.sh; invokes pre-commit and cannot be registered inside .pre-commit-config.yaml.",
+    "pre-push": "Git pre-push wrapper wired by .githooks/install.sh that delegates to chain-pre-push.",
+}
 
 _ENTRY = re.compile(r"^\s*entry:\s*(\S+)", re.MULTILINE)
 
