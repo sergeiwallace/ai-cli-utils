@@ -26,7 +26,7 @@ from . import config as _config
 from . import launch_reporter as _launch_reporter
 from . import output as _out
 from . import tmux_binary
-from .git_repair import _git_env, pull_rebase_autostash, self_update_checkout_refusal
+from .git_repair import _git_env, pull_rebase_autostash, self_update_checkout_refusal, unmerged_paths
 from .output import Tag
 
 
@@ -921,7 +921,12 @@ def _do_update_or_deploy(force_reinstall: bool, config: dict, quiet: bool = Fals
     # never advances again. That is how the remote build host sat 50 commits
     # behind for five days while its disk filled — docs/bugs/stranded-autostash.md.
     pull, stranded = pull_rebase_autostash(project_path, autostash_if_clean=True)
-    if refusal := self_update_checkout_refusal(project_path, pull_returncode=pull.returncode, stranded=stranded):
+    if refusal := self_update_checkout_refusal(
+        project_path,
+        pull_returncode=pull.returncode,
+        stranded=stranded,
+        unmerged_paths_fn=unmerged_paths,
+    ):
         _out.error(Tag.UPDATE, "update", refusal)
         sys.exit(1)
     if pull.returncode != 0:

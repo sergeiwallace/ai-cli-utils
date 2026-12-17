@@ -437,6 +437,7 @@ def self_update_checkout_refusal(
     *,
     pull_returncode: int | None = None,
     stranded: str | None = None,
+    unmerged_paths_fn: Callable[[Path], set[str]] = unmerged_paths,
 ) -> str | None:
     """Return a refusal message if ``project_path`` cannot safely be installed from, else ``None``.
 
@@ -448,7 +449,7 @@ def self_update_checkout_refusal(
     """
     if pull_returncode is not None:
         try:
-            conflicted = unmerged_paths(project_path)
+            conflicted = unmerged_paths_fn(project_path)
         except GitProbeError as exc:
             conflicted = {f"<unverifiable: {exc}>"}
         if stranded or conflicted:
