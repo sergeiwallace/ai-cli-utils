@@ -370,6 +370,112 @@ def operation_in_progress(repo_root: Path) -> str | None:
     return None
 
 
+_INTERRUPTED_PULL_MARKERS = (
+    "MERGE_AUTOSTASH",
+    "rebase-merge",
+    "rebase-apply",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+)
+_TOP_LEVEL_GIT_LOCKS = ("HEAD.lock", "index.lock", "packed-refs.lock")
+
+
+def interrupted_pull_state(repo_root: Path) -> list[str]:
+    """Return human-readable hazards left by an interrupted pull in ``repo_root``.
+
+    Detects the three artifacts an interrupted ``git pull --rebase --autostash``
+    leaves behind that cause later pulls to fail (or leave a half-applied tree):
+    git lock files (``HEAD.lock``, ``index.lock``, ``packed-refs.lock``, and any
+    ``refs/**/*.lock``), leftover merge/rebase/autostash markers (including
+    ``MERGE_AUTOSTASH``), and staged changes in the index.
+
+    Returns an empty list when ``repo_root`` is clean or is not a git repository.
+    """
+    probe = _git_query(repo_root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    if probe.returncode != 0:
+        return []
+    roots = list(dict.fromkeys(Path(line) for line in probe.stdout.splitlines() if line.strip()))
+    if not roots:
+        return []
+
+    hazards: list[str] = []
+    seen_locks: set[str] = set()
+    for root in roots:
+        for name in _TOP_LEVEL_GIT_LOCKS:
+            if (root / name).exists() and name not in seen_locks:
+                seen_locks.add(name)
+                hazards.append(f"git lock file {name}")
+        refs_dir = root / "refs"
+        if refs_dir.is_dir():
+            for dirpath, _dirs, files in os.walk(refs_dir):
+                for fname in sorted(files):
+                    if fname.endswith(".lock"):
+                        rel = (Path(dirpath) / fname).relative_to(root).as_posix()
+                        if rel not in seen_locks:
+                            seen_locks.add(rel)
+                            hazards.append(f"git lock file {rel}")
+
+    git_dir = roots[0]
+    for marker in _INTERRUPTED_PULL_MARKERS:
+        if (git_dir / marker).exists():
+            hazards.append(f"leftover git state marker {marker}")
+
+    staged = _git_query(repo_root, "diff", "--cached", "--name-only")
+    if staged.returncode != 0:
+        hazards.append(f"could not inspect staged index (git diff --cached exited {staged.returncode})")
+    else:
+        staged_paths = [line.strip() for line in staged.stdout.splitlines() if line.strip()]
+        if staged_paths:
+            hazards.append(f"staged changes in index: {', '.join(staged_paths)}")
+
+    return hazards
+
+
+def self_update_checkout_refusal(
+    project_path: Path,
+    *,
+    pull_returncode: int | None = None,
+    stranded: str | None = None,
+    unmerged_paths_fn: Callable[[Path], set[str]] = unmerged_paths,
+) -> str | None:
+    """Return a refusal message if ``project_path`` cannot safely be installed from, else ``None``.
+
+    Called both before ``git pull`` (``pull_returncode=None``) and after it. Checks for
+    stranded autostash / unmerged conflict stages (post-pull) and for interrupted-pull
+    artifacts (git lock files, ``MERGE_AUTOSTASH`` or in-flight markers, staged index
+    changes). Returning a non-empty message tells ``self_update`` to abort loudly instead
+    of silently installing a stale or half-applied checkout.
+    """
+    if pull_returncode is not None:
+        try:
+            conflicted = unmerged_paths_fn(project_path)
+        except GitProbeError as exc:
+            conflicted = {f"<unverifiable: {exc}>"}
+        if stranded or conflicted:
+            detail = stranded or f"pre-existing conflict in {', '.join(sorted(conflicted))}"
+            return (
+                f"{project_path} has a conflicted index ({detail}); "
+                f"git pull exited {pull_returncode}.\n"
+                f"  Refusing to install from a half-applied checkout — it would ship broken or stale code.\n"
+                f"  Nothing has been discarded. Resolve, then re-run:\n"
+                f"    git -C {project_path} status\n"
+                f"    git -C {project_path} stash list"
+            )
+
+    hazards = interrupted_pull_state(project_path)
+    if not hazards:
+        return None
+    when = f" after git pull (exit {pull_returncode})" if pull_returncode is not None else ""
+    return (
+        f"{project_path} has interrupted-pull state{when}: {'; '.join(hazards)}.\n"
+        f"  Refusing to install from a potentially stale or half-applied checkout.\n"
+        f"  Nothing has been discarded. Inspect and clear the state, then re-run:\n"
+        f"    git -C {project_path} status\n"
+        f"    git -C {project_path} stash list"
+    )
+
+
 def _pull_refspec(repo_root: Path) -> list[str]:
     """Return explicit ``["origin", "<branch>"]`` when the branch has no upstream.
 

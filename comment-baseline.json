@@ -87,7 +87,7 @@
   "src/ai_cli/pty_host.py": 22,
   "src/ai_cli/quota.py": 33,
   "src/ai_cli/quota_db.py": 12,
-  "src/ai_cli/self_update.py": 159,
+  "src/ai_cli/self_update.py": 154,
   "src/ai_cli/session.py": 135,
   "src/ai_cli/session_adopt.py": 120,
   "src/ai_cli/session_audit.py": 9,
