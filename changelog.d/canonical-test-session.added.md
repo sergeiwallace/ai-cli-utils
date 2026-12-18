@@ -1,0 +1,1 @@
+- Allow marked canonical test sessions and warn when automated launches lack a test marker or probe flag.

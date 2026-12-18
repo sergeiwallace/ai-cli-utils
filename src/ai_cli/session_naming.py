@@ -624,7 +624,10 @@ def validate_session_name(
         )
     if tail in {repo_alias, host_alias, "agents"}:
         raise naming_refusal("reserved name", title, "choose a human name different from repo/host aliases and agents")
-    diagnostic = bool(set(rest.split("-")) & NONCANONICAL_SEGMENTS)
+    segments = rest.split("-")
+    diagnostic = bool(
+        set(segments[1:] if segments[0] == "test" and len(segments) > 1 else segments) & NONCANONICAL_SEGMENTS
+    )
     return SessionName(title, tail, head or None, canonical and not diagnostic and not label_only)
 
 
@@ -639,7 +642,9 @@ def validate_launch_input(
     """Recognize qualified requests before the slot parser can reinterpret them as labels."""
     validate_session_text(value, partial=True)
     bare = launch_title(value)
-    _refuse_diagnostic(bare.removeprefix(f"{repo_alias}-{host_alias}-"), value)
+    label = bare.removeprefix(f"{repo_alias}-{host_alias}-")
+    if label != "test":
+        _refuse_diagnostic(label, value)
     qualified = bare != value or bare.startswith(f"{repo_alias}-") or (host_alias and f"-{host_alias}-" in bare)
     if qualified:
         allow_legacy = bare in legacy_titles
@@ -668,7 +673,10 @@ def launch_title(value: str) -> str:
 
 
 def _refuse_diagnostic(label: str, title: str) -> None:
-    if set(label.split("-")) & NONCANONICAL_SEGMENTS:
+    segments = label.split("-")
+    if segments[0] == "test" and len(segments) > 1:
+        segments = segments[1:]
+    if set(segments) & NONCANONICAL_SEGMENTS:
         raise naming_refusal(
             "noncanonical", title, "keep probe/test sessions outside canonical launch and worktree creation"
         )

@@ -1349,6 +1349,13 @@ def _resolve_launch_naming(
         )
         if naming and naming.custom:
             _session_naming.validate_session_text(naming.custom)
+        requested = _session_naming.launch_title(name).removeprefix(f"{project_prefix.lower()}-{_host_alias}-")
+        marked = requested == "test" or requested.startswith("test-")
+        automated = os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("CI", "").lower() in {"1", "true", "yes"}
+        if automated and not probe and not marked:
+            reporter.warning(
+                "session", "automated test launch lacks a test marker; use the test label or -t for a probe"
+            )
     except _session_naming.HostAliasError as exc:
         reporter.error("session", str(exc))
         sys.exit(1)
