@@ -1273,6 +1273,63 @@ def _owned_record(doc: dict, slug: str) -> dict:
     raise click.ClickException(f"{slug}: foreign or remote session; not owned by this host{detail}")
 
 
+def _marked_test_worktree(record: dict) -> bool:
+    """Prove the marker against this host and the registered owner of the worktree."""
+    cwd, name = record.get("cwd"), record.get("name")
+    if not isinstance(cwd, str) or not isinstance(name, str):
+        return False
+    worktree = Path(cwd)
+    title = state.canonical_name(name)
+    if worktree.name != title or worktree.parent.name != ".worktrees" or not worktree.is_dir():
+        return False
+    try:
+        repo = session_naming.registered_repo_alias(worktree.parent.parent)
+        host = session_naming.resolve_host_alias()
+        prefix = session_naming.compose_session_name(repo, host, "test") + "-"
+        if not title.startswith(prefix):
+            return False
+        parsed = session_naming.validate_session_name(
+            title, repo_alias=repo, host_alias=host, names={title.rsplit("-", 1)[-1]}
+        )
+        if not parsed.canonical:
+            return False
+        listed = subprocess.run(
+            ["git", "-C", str(worktree.parent.parent), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        registered = (
+            field.removeprefix("worktree ") for field in listed.stdout.split("\0") if field.startswith("worktree ")
+        )
+        return any(Path(path).resolve() == worktree.resolve() for path in registered)
+    except (OSError, subprocess.SubprocessError, session_naming.HostAliasError):
+        return False
+
+
+@sessions.command("_sweep-inventory", hidden=True)
+def sweep_inventory():
+    """Return owning-host identities needed by a generation-fenced lifecycle sweep."""
+    doc = registry.load_registry()
+    host = state.config.load_config(read_only=True).get("machine", {}).get("host_id") or doc["machine"]
+    here = session_naming.machine_identity(host)
+    rows = []
+    for record in doc["sessions"]:
+        if record.get("kind") != "local" or not here.matches(record.get("owning_host")) or record.get("probe"):
+            continue
+        supervisor = record.get("supervisor_identity")
+        rows.append(
+            {key: record.get(key) for key in ("name", "generation", "launched_at", "family")}
+            | {
+                "run_state": state.run_state(record),
+                "test_session": _marked_test_worktree(record),
+                "supervisor_started_at": supervisor.get("started_at") if isinstance(supervisor, dict) else None,
+            }
+        )
+    output.raw(Untagged.JSON, json.dumps(rows))
+
+
 @sessions.command("wind-down")
 @click.argument("slug", required=False, callback=_session_slug)
 @click.option(

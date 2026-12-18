@@ -1,6 +1,7 @@
 """Exercise session commands through the public Click group."""
 
 import json
+import subprocess
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
@@ -134,6 +135,71 @@ def test_given_local_record_when_policy_changes_then_ac_4_1_only_policy_owner_an
     published = snapshot(remote)["sessions"]["c-session-1"]
     assert published["relaunch"] == policy
     assert published["changed_at"] == before["sessions"][0]["changed_at"]
+
+
+def test_given_local_and_remote_records_when_sweep_inventory_requested_then_only_owned_identity_is_returned(
+    publishing, runner
+):
+    registry._mutate(lambda doc: doc["sessions"][0].update(generation="generation-1") or True)
+    registry._mutate(lambda doc: doc["sessions"].append({"kind": "remote", "name": "cx-remote-box-test-1"}) or True)
+    result = runner.invoke(_cli_group, ["sessions", "_sweep-inventory"])
+    assert result.exit_code == 0, result.output
+    rows = json.loads(result.output)
+    assert len(rows) == 1
+    assert rows[0]["name"] == "c-session-1"
+    assert rows[0]["generation"] == "generation-1"
+    assert rows[0]["launched_at"]
+
+
+def test_given_registered_test_worktree_when_sweep_inventory_requested_then_exact_marker_is_reported(
+    publishing, runner, monkeypatch, tmp_path
+):
+    title = "myrepo-box-test-1"
+    repo = tmp_path / "myrepo"
+    repo.mkdir()
+    worktree = repo / ".worktrees" / title
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Initial",
+        ],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "test-branch", str(worktree)], check=True)
+    monkeypatch.setattr(session_commands.session_naming, "resolve_host_alias", lambda: "box")
+    monkeypatch.setattr(session_commands.session_naming, "registered_repo_alias", lambda _repo: "myrepo")
+    registry._mutate(lambda doc: doc["sessions"][0].update(name="cx-" + title, cwd=str(worktree)) or True)
+    result = runner.invoke(_cli_group, ["sessions", "_sweep-inventory"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)[0]["test_session"] is True
+
+
+def test_given_unregistered_test_directory_when_inventory_requested_then_marker_is_not_trusted(
+    publishing, runner, monkeypatch, tmp_path
+):
+    title = "myrepo-box-test-1"
+    worktree = tmp_path / "myrepo" / ".worktrees" / title
+    worktree.mkdir(parents=True)
+    monkeypatch.setattr(session_commands.session_naming, "resolve_host_alias", lambda: "box")
+    monkeypatch.setattr(session_commands.session_naming, "registered_repo_alias", lambda _repo: "myrepo")
+    monkeypatch.setattr(
+        session_commands.subprocess, "run", lambda *args, **kwargs: type("Result", (), {"stdout": ""})()
+    )
+    registry._mutate(lambda doc: doc["sessions"][0].update(name="cx-" + title, cwd=str(worktree)) or True)
+    result = runner.invoke(_cli_group, ["sessions", "_sweep-inventory"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)[0]["test_session"] is False
 
 
 @pytest.mark.parametrize("slug", ["", "bad.name", "bad/name", "bad name", "bad;name", "bad\n", "é"])

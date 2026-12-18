@@ -587,6 +587,7 @@ def exit_session(
     supervisor: ProcessIdentity | None = None,
     tmux: TmuxIdentity | None = None,
     timeout: float = 5,
+    prevent_relaunch: bool = False,
 ) -> ExitResult:
     """Persist exit before bounded cleanup; execute only on the owning host.
 
@@ -617,7 +618,9 @@ def exit_session(
             "supervisor": asdict(supervisor) if supervisor else None,
             "tmux": asdict(tmux) if tmux else None,
         }
-        saved = state.request_manual_exit(name, host=host, generation=generation, targets=targets)
+        saved = state.request_manual_exit(
+            name, host=host, generation=generation, targets=targets, prevent_relaunch=prevent_relaunch
+        )
         committed = True
         errors = []
 
