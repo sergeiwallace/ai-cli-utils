@@ -666,6 +666,14 @@ def validate_launch_input(
         )
 
 
+def unmarked_automated_launch(name: str, project: str, host: str, *, probe: bool) -> bool:
+    """Whether an automated canonical launch is missing its test marker."""
+    requested = launch_title(name).removeprefix(f"{project.lower()}-{host}-")
+    marked = requested == "test" or requested.startswith("test-")
+    automated = os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("CI", "").lower() in {"1", "true", "yes"}
+    return bool(automated and not probe and not marked)
+
+
 def launch_title(value: str) -> str:
     """The title carried by a qualified engine/tmux request, or the bare input."""
     stripped = re.sub(r"^(?:cx|c|g|p|claude|gemini|pi|codex)(?:-r)?-", "", value)
