@@ -828,7 +828,8 @@ def _cli_group(ctx, version, restart_session, restart_check, restart_json, event
     "-t", "--timeout", default=5.0, type=click.FloatRange(min=0), show_default=True, help="Seconds per teardown wait"
 )
 @click.option("-d", "--dry-run", is_flag=True, help="Show the verified exit without writing or signalling")
-def cmd_exit_session(name, remote, timeout, dry_run):
+@click.option("-g", "--generation", default=None, help="Exit and disable relaunch only if this generation matches")
+def cmd_exit_session(name, remote, timeout, dry_run, generation):
     import math
 
     from . import session_exit
@@ -839,6 +840,8 @@ def cmd_exit_session(name, remote, timeout, dry_run):
     try:
         mirror = session_exit.remote_mirror(name)
         if mirror:
+            if generation is not None:
+                raise ValueError("generation-guarded exit requires a local owning-host session")
             session_exit.request_remote_exit(mirror, timeout=timeout, dry_run=dry_run)
             _out.emit(
                 Tag.SESSION,
@@ -850,6 +853,8 @@ def cmd_exit_session(name, remote, timeout, dry_run):
         if remote:
             raise ValueError("remote receipts require a named remote mirror; remote exit unresolved")
         row, targets, self_exit = session_exit.resolve_exit(name)
+        if generation is not None and (not generation or row.get("generation") != generation):
+            raise ValueError("session generation changed; nothing signalled")
         name = row["name"]
         if dry_run:
             _out.emit(Tag.SESSION, "exit", f"Would exit {name}; verified targets: {targets}")
@@ -858,7 +863,13 @@ def cmd_exit_session(name, remote, timeout, dry_run):
         supervisor = session_exit.ProcessIdentity(**targets["supervisor"]) if targets.get("supervisor") else None
         tmux = session_exit.TmuxIdentity(**targets["tmux"]) if targets.get("tmux") else None
         if self_exit:
-            state.request_manual_exit(name, host=row["owning_host"], generation=row["generation"], targets=targets)
+            state.request_manual_exit(
+                name,
+                host=row["owning_host"],
+                generation=row["generation"],
+                targets=targets,
+                prevent_relaunch=generation is not None,
+            )
             _out.emit(Tag.SESSION, "exit", f"{name}: exited in registry; handing teardown to an independent worker")
             session_exit.detach_cleanup(name, host=row["owning_host"], generation=row["generation"], timeout=timeout)
             return
@@ -870,6 +881,7 @@ def cmd_exit_session(name, remote, timeout, dry_run):
             agent=agent,
             supervisor=supervisor,
             tmux=tmux,
+            prevent_relaunch=generation is not None,
         )
         if not result.complete:
             detail = (

@@ -102,6 +102,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions _run`](#ai-sessions-_run) | Keep a local lifecycle owner around bare and once-only agent processes. |
 | [`ai sessions _sequence`](#ai-sessions-_sequence) |  |
 | [`ai sessions _supervisor-full-exit`](#ai-sessions-_supervisor-full-exit) |  |
+| [`ai sessions _sweep-inventory`](#ai-sessions-_sweep-inventory) | Return owning-host identities needed by a generation-fenced lifecycle sweep. |
 | [`ai sessions boot-unit`](#ai-sessions-boot-unit) | Manage the one-shot boot relaunch service (macOS and Linux) |
 | [`ai sessions boot-unit install`](#ai-sessions-boot-unit-install) | Write the boot relaunch service and enable it, or disable and remove it, as session_relaunch.on_boot (or -b/--on-boot) asks |
 | [`ai sessions boot-unit status`](#ai-sessions-boot-unit-status) | Report whether the boot relaunch service is installed, current and enabled |
@@ -611,6 +612,7 @@ Arguments:
 | `-r` | `--remote` |  | Request an owning-host exit through the recorded remote mirror |
 | `-t` | `--timeout` | `FLOAT RANGE` | Seconds per teardown wait  [default: 5.0; x>=0] |
 | `-d` | `--dry-run` |  | Show the verified exit without writing or signalling |
+| `-g` | `--generation` | `TEXT` | Exit and disable relaunch only if this generation matches |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai explain-restart
@@ -1738,6 +1740,18 @@ Arguments:
 | Short | Long | Value | Description |
 |---|---|---|---|
 | `-e` | `--explicit-start` |  | Honor explicit authorization for the initial spawn |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions _sweep-inventory
+
+```text
+ai sessions _sweep-inventory [OPTIONS]
+```
+
+Return owning-host identities needed by a generation-fenced lifecycle sweep.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions boot-unit

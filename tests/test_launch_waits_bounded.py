@@ -41,9 +41,11 @@ def _write_config(tmp_path: Path, monkeypatch, text: str) -> None:
 
 
 _HANGS = """\
-import pathlib, time
+import os, pathlib, time
 counter = pathlib.Path(__file__).with_name("calls")
-counter.write_text(str(int(counter.read_text()) + 1 if counter.exists() else 1))
+fd = os.open(counter, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+os.write(fd, b"1")
+os.close(fd)
 time.sleep(30)
 """
 
@@ -57,7 +59,7 @@ def _hanging_script(directory: Path, name: str) -> Path:
 
 def _calls(script: Path) -> int:
     counter = script.with_name("calls")
-    return int(counter.read_text()) if counter.exists() else 0
+    return len(counter.read_bytes()) if counter.exists() else 0
 
 
 @pytest.mark.skipif(

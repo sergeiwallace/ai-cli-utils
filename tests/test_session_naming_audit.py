@@ -51,7 +51,7 @@ def test_given_seven_unrecorded_slots_when_audited_then_all_and_stale_alias_are_
     assert any(f.name == "old-tst-1" and f.rule == "repo-alias" for f in findings)
 
 
-def test_given_diagnostic_and_container_when_audited_then_neither_is_a_canonical_slot(inventory):
+def test_given_probe_test_and_container_when_audited_then_only_test_is_canonical(inventory):
     repos, snapshot, state, home, _ = inventory
     base = repos["myrepo"] / ".worktrees"
     for title in ("myrepo-tst-wake-probe-1", "myrepo-tst-test-1", "myrepo-tst-1-agents"):
@@ -59,8 +59,8 @@ def test_given_diagnostic_and_container_when_audited_then_neither_is_a_canonical
     findings = session_audit.audit_naming(
         repos=[repos["myrepo"]], snapshot=snapshot, state=state, claude_home=home, tmux_names=[]
     )
-    assert {f.name for f in findings if f.rule == "noncanonical"} == {"myrepo-tst-wake-probe-1", "myrepo-tst-test-1"}
-    assert not any(f.rule == "missing-registry-row" for f in findings)
+    assert {f.name for f in findings if f.rule == "noncanonical"} == {"myrepo-tst-wake-probe-1"}
+    assert {f.name for f in findings if f.rule == "missing-registry-row"} == {"myrepo-tst-test-1"}
 
 
 def test_given_orphans_and_disagreements_when_audited_then_each_boundary_is_reported(inventory):

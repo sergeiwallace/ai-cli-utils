@@ -538,6 +538,11 @@ ends. `-t` refuses `-r`, `-N`,
 `-w`, `-u`, `-S`, `-F` and `-R`, each of which would name, reach or host a canonical
 session; run `ai c -t` on the remote host itself for a remote probe.
 
+When a test must exercise a canonical session, use the `test` label, for example
+`ai cx test --name NAME`. Its title has the form `myrepo-box-test-NAME`; the marker
+counts toward the session-name length limit. Automated launches detected through
+`CI` or `PYTEST_CURRENT_TEST` warn if neither the marker nor `-t` is present.
+
 Once the probe has exited, `ai retire-session <title>` removes its worktree with the same
 checks and anchors as a session home's, keeping its `probe-<title>` branch; the ordinary
 git commands (`git -C <repo> worktree remove <path>`, `git -C <repo> branch -d probe-<title>`)

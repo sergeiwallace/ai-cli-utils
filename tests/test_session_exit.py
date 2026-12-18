@@ -71,6 +71,27 @@ def test_running_when_exited_then_state_precedes_every_signal(running, child, mo
     child.wait(timeout=2)
 
 
+def test_given_generation_fenced_exit_when_committed_then_relaunch_is_disabled_atomically(running, child, monkeypatch):
+    original = psutil.Process.send_signal
+
+    def observe(proc, sig):
+        assert record()["run_state"] == "exited"
+        assert record()["relaunch"] == "never"
+        return original(proc, sig)
+
+    monkeypatch.setattr(psutil.Process, "send_signal", observe)
+    assert finish(running, agent=identity(child), prevent_relaunch=True).complete
+    child.wait(timeout=2)
+
+
+def test_given_stale_generation_when_retiring_then_relaunch_is_unchanged(running):
+    before = record()["relaunch"]
+    result = finish("stale-generation", prevent_relaunch=True)
+    assert not result.registry_committed
+    assert record()["generation"] == running
+    assert record()["relaunch"] == before
+
+
 def test_write_failure_when_exiting_then_no_signal_and_recovery_evidence(running, child, monkeypatch):
     write = registry._write
 

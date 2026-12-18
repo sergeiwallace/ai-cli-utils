@@ -226,7 +226,8 @@ def test_given_a_platform_with_no_pty_api_when_ai_c_launches_verbose_then_it_say
     output = capsys.readouterr().err
 
     assert output.count("harness cannot drive compaction") == 1
-    assert "Warning" not in output
+    compaction_line = next(line for line in output.splitlines() if "harness cannot drive compaction" in line)
+    assert "Warning" not in compaction_line
     assert "auto-compact still applies" in output, "must not claim the session is uncompactable"
     assert "Install tmux" in output, "must name the upgrade path"
 

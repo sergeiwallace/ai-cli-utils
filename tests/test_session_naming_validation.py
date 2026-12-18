@@ -239,7 +239,7 @@ def test_given_conflicting_aliases_when_reaching_legacy_home_then_conflict_is_no
         session_naming.validate_artifact_name("myrepo-tst-1", repo, allow_legacy=True)
 
 
-@pytest.mark.parametrize("value", ["wake-probe", "test"])
+@pytest.mark.parametrize("value", ["wake-probe"])
 def test_given_diagnostic_label_when_launching_canonical_session_then_refused(registered_repo, value):
     _, settings = registered_repo
     code, out, err = run_cli(["ai", "c", value, "-b", "--dry-run"], config=settings)

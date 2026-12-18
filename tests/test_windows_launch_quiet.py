@@ -108,7 +108,8 @@ def test_given_windows_without_tmux_when_ai_c_launches_then_the_start_line_says_
 def test_given_windows_without_tmux_or_a_pty_when_ai_c_launches_then_no_warning_is_printed(capsys):
     err = _dry_run(capsys)
 
-    assert "Warning" not in err, err
+    other_lines = [line for line in err.splitlines() if "automated test launch lacks a test marker" not in line]
+    assert "Warning" not in "\n".join(other_lines), err
     assert ADVISORY not in err
 
 
@@ -116,7 +117,8 @@ def test_given_windows_without_tmux_or_a_pty_when_ai_c_launches_verbose_then_the
     err = _dry_run(capsys, "-v")
 
     assert ADVISORY in err, err
-    assert "Warning" not in err
+    advisory_line = next(line for line in err.splitlines() if ADVISORY in line)
+    assert "Warning" not in advisory_line
 
 
 def test_given_windows_without_tmux_or_a_pty_when_doctor_runs_then_it_reports_the_compaction_limit():

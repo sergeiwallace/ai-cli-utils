@@ -1349,6 +1349,10 @@ def _resolve_launch_naming(
         )
         if naming and naming.custom:
             _session_naming.validate_session_text(naming.custom)
+        if _session_naming.unmarked_automated_launch(name, project_prefix, _host_alias, probe=probe):
+            reporter.warning(
+                "session", "automated test launch lacks a test marker; use the test label or -t for a probe"
+            )
     except _session_naming.HostAliasError as exc:
         reporter.error("session", str(exc))
         sys.exit(1)

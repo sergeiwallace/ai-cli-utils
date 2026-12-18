@@ -791,7 +791,9 @@ def exit_teardown(record: dict) -> dict:
     return ((record.get("supervisor_exit") or {}).get("evidence") or {}).get("teardown") or {}
 
 
-def request_manual_exit(name: str, *, host: str, generation: str, targets: dict) -> dict:
+def request_manual_exit(
+    name: str, *, host: str, generation: str, targets: dict, prevent_relaunch: bool = False
+) -> dict:
     """Commit a manual exit and its cleanup identities, or raise without authorizing signals.
 
     Unlike ``mark_exited``, a safety-only fallback is a failure for this operation.
@@ -813,9 +815,15 @@ def request_manual_exit(name: str, *, host: str, generation: str, targets: dict)
         if previous.get("generation") == generation:
             if any(targets.values()) and previous["targets"] != targets:
                 raise ValueError("cleanup identities differ from the committed exit")
+            if prevent_relaunch and record.get("relaunch") != "never":
+                record.update(relaunch="never", relaunch_set_by="owner", relaunch_changed_at=registry._now())
+                accepted.update(record)
+                return True
             accepted.update(record)
             return False
         now = registry._now()
+        if prevent_relaunch:
+            record.update(relaunch="never", relaunch_set_by="owner", relaunch_changed_at=now)
         record.update(
             run_state="exited",
             changed_at=now,
