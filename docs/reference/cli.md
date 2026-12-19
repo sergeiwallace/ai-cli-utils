@@ -328,6 +328,7 @@ Arguments:
 | `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
 | `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
+| `-B` | `--detached` |  | Start or resume the session without attaching |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
@@ -537,6 +538,7 @@ Arguments:
 | `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
 | `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
+| `-B` | `--detached` |  | Start or resume the session without attaching |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
@@ -708,6 +710,7 @@ Arguments:
 | `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
 | `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
+| `-B` | `--detached` |  | Start or resume the session without attaching |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
@@ -1164,6 +1167,7 @@ Arguments:
 | `-U` | `--unlocked` |  | Run fully unlocked without sandbox or approval prompts (overrides machine profile) |
 | `-s` | `--sandbox` |  | Run in sandboxed mode with approvals (overrides machine profile; default: unlocked) |
 | `-n` | `--notify` |  | Fire system notifications on task completion |
+| `-B` | `--detached` |  | Start or resume the session without attaching |
 | `-b` | `--bare` |  | Run bare tool without tmux at all |
 | `-t` | `--probe` |  | Launch a throwaway probe or test session (PREFIX-probe[-NAME]-N): no first name, a worktree outside the repository that is not a canonical session worktree, no boot relaunch |
 | `-o` | `--once` |  | Run once without tmux auto-resume loop |
