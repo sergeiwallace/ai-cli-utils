@@ -136,6 +136,24 @@ class SqliteRegistry(reg.Registry):
             self._create(connection)
             return self._tables(connection).snapshot(None, fetched=True, policy_schemas=self.policy_schemas)
 
+    def prepare_session_ids(self) -> None:
+        with self._locked(), contextlib.closing(self.connect()) as connection:
+            self._create(connection)
+            columns = {row["name"] for row in connection.execute("pragma table_info(holds)")}
+            if "session_id" in columns:
+                return
+            connection.execute("begin immediate")
+            try:
+                connection.execute("alter table holds add column session_id text")
+                connection.execute(
+                    "update meta set v = ? where k in ('schema_version', 'min_reader_version')",
+                    (str(schema.READER_VERSION),),
+                )
+                connection.execute("commit")
+            except BaseException:
+                connection.execute("rollback")
+                raise
+
     def transact(self, build: reg.Build, *, exempt: bool = False) -> reg.Change | None:
         del exempt
         with self._locked(), contextlib.closing(self.connect()) as connection:

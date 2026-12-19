@@ -240,12 +240,13 @@ def test_given_an_own_spare_when_offline_then_the_named_launch_activates_it(laun
 
 def test_given_a_malformed_owner_when_reattached_then_it_refuses(launches):
     reserve(launches.fleet, NAME, "codex")
-    launches.fleet.registry.transact(
-        lambda snapshot: name_registry.Change(
-            {name_registry.row_path(NAME): name_registry.encode_json({**snapshot.rows[NAME], "client": None})},
-            "test: publish a legacy row without an owner",
-        )
+    registry = launches.fleet.registry
+    snapshot = registry.snapshot()
+    change = name_registry.Change(
+        {name_registry.row_path(NAME): name_registry.encode_json({**snapshot.rows[NAME], "client": None})},
+        "test: publish a legacy row without an owner",
     )
+    registry._push(registry._commit(snapshot.tip, change))
     assert_refusal(launches, ["ai", "cx", NAME, "-p", REPO, "-b", "-D"], "invalid registry row")
 
 

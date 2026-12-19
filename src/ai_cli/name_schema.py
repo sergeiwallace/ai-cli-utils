@@ -24,9 +24,9 @@ from urllib.parse import quote, unquote
 
 from . import name_registry as reg
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 # A database whose meta.min_reader_version is above this was written by a newer package.
-READER_VERSION = 1
+READER_VERSION = 2
 MIN_DOLT_VERSION = (2, 3, 4)
 
 STATUSES = ("unreviewed", "rejected", "approved")
@@ -120,6 +120,7 @@ TABLES: tuple[Table, ...] = (
         "holds",
         (
             _s("token", 16, nullable=False),
+            _s("session_id", 36),
             _e("kind", reg.ROW_KINDS),
             _e("state", HOLD_STATES),
             _s("machine", 64, nullable=False),
@@ -161,13 +162,24 @@ TABLE = {table.name: table for table in TABLES}
 
 # The fields each hold kind must carry, and must leave empty, as the row validator has them.
 _KIND_NOT_NULL = {
-    "session": ("title", "repo", "repo_alias", "host_alias", "client", "activated_at"),
+    "session": ("session_id", "title", "repo", "repo_alias", "host_alias", "client", "activated_at"),
     "spare": ("host_alias",),
-    "label": ("title", "repo", "repo_alias", "host_alias", "label", "client", "activated_at"),
+    "label": ("session_id", "title", "repo", "repo_alias", "host_alias", "label", "client", "activated_at"),
 }
 _KIND_NULL = {
     "session": (),
-    "spare": ("title", "repo", "repo_alias", "label", "client", "tier", "activated_at", "worktree", "recovery"),
+    "spare": (
+        "session_id",
+        "title",
+        "repo",
+        "repo_alias",
+        "label",
+        "client",
+        "tier",
+        "activated_at",
+        "worktree",
+        "recovery",
+    ),
     "label": ("tier",),
 }
 _KIND_STATES = {
@@ -692,6 +704,9 @@ def compile_change(tables: Tables, change: reg.Change, dialect: str) -> Compiled
             intended[path] = value
         else:
             raise reg.WriteRefusedError(f"no table holds the record {path!r}")
+    problem = reg.change_problem({token: hold_from_db(db) for token, db in tables.holds.items()}, change.writes)
+    if problem:
+        raise reg.WriteRefusedError(problem)
     statements = [statement for group in _ORDER for statement in staged[group]]
     return Compiled(statements, claimants, intended, deleted_claimants)
 

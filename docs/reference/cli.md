@@ -13,6 +13,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 |---|---|
 | [`ai add-name`](#ai-add-name) | Session names: add a name to the name database without a prompt |
 | [`ai adopt-session`](#ai-adopt-session) | Register a session started outside `ai` for managed resume. |
+| [`ai assign-session-ids`](#ai-assign-session-ids) | Session names: give every existing registry row the current row schema and a permanent session id, in one transaction; a second run finds nothing to assign |
 | [`ai attach`](#ai-attach) | Attach to a tmux session by name |
 | [`ai audit-sessions`](#ai-audit-sessions) | Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot resume |
 | [`ai backfill-trust`](#ai-backfill-trust) | Register Claude Code workspace trust for every repo under a root (fixes 'workspace has not been trusted' permission drops, GH #72896) |
@@ -236,6 +237,19 @@ Arguments:
 | `-M` | `--tmux-session` | `TEXT` | Discover the Antigravity conversation from a tmux session |
 | `-R` | `--paired-host` |  | Adopt on the paired host for a g-r- tmux slot |
 | `-S` | `--stopped` |  | Confirm Antigravity has stopped when liveness cannot be checked |
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai assign-session-ids
+
+```text
+ai assign-session-ids [OPTIONS]
+```
+
+Session names: give every existing registry row the current row schema and a permanent session id, in one transaction; a second run finds nothing to assign
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-d` | `--dry-run` |  | List the rows that would change and write nothing |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai attach

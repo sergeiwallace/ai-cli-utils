@@ -1,0 +1,1 @@
+- `ai assign-session-ids` previews with `--dry-run`, then gives every existing session-name registry row the current row schema and a permanent session id in one transaction (AI-CLI-br3j6).

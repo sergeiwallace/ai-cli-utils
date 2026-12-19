@@ -407,6 +407,29 @@ class DoltRegistry(reg.FleetRegistry):
             return False
         raise reg.RegistryUnreachableError(f"could not push {self.dolt_ref} to {self.remote}: {output.strip()}")
 
+    def prepare_session_ids(self) -> None:
+        with self.locked():
+            cloned = self._ensure_clone()
+            self._sync(cloned)
+            columns = self.sql_rows("show columns from holds;\n")[0]
+            if any(column.get("Field") == "session_id" for column in columns):
+                return
+            version = literal(str(schema.READER_VERSION))
+            script = (
+                "alter table holds add column session_id varchar(36);\n"
+                f"update meta set v = {version} where k in ('schema_version', 'min_reader_version');\n"
+                "call dolt_add('-A');\n"
+                "call dolt_commit('-m', 'session-names: add the session id column');\n"
+            )
+            try:
+                self.sql_rows(script)
+            except reg.WriteRefusedError:
+                self._reset()
+                raise
+            if not self._push():
+                self._reset()
+                raise reg.RegistryContendedError("the registry changed while its schema was upgraded; run it again")
+
     def transact(self, build: reg.Build, *, exempt: bool = False) -> reg.Change | None:
         """One write under the claim protocol; ``exempt`` lets import and seed write while writes are off."""
         with self.locked():

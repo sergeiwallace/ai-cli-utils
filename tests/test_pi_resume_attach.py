@@ -60,9 +60,9 @@ class _PiEnv:
             "worktree": f".worktrees/{title}",
             "reserved_at": "2026-11-10T19:22:38Z",
         }
-        self.fleet.registry.transact(
-            lambda _snapshot: reg.Change({f"names/{name}.json": (json.dumps(row) + "\n").encode()}, f"reserve {name}")
-        )
+        registry = self.fleet.registry
+        change = reg.Change({f"names/{name}.json": (json.dumps(row) + "\n").encode()}, f"reserve {name}")
+        registry._push(registry._commit(registry.snapshot().tip, change))
 
     def read_launch_logs(self) -> str:
         logs = sorted(self.log_dir.glob("*.log"))
